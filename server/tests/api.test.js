@@ -1,0 +1,345 @@
+// End-to-end API workflow test against an in-memory database (no external services required).
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openDatabase, get, json } from '../db.js';
+import { seedDatabase } from '../seed/index.js';
+import { createApp } from '../app.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+let server, base, token, adminToken, otherToken;
+
+async function api(method, url, body, tok = token, raw = false) {
+  const headers = {};
+  let payload;
+  if (body instanceof FormData) payload = body;
+  else if (body !== undefined) { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
+  if (tok) headers.Authorization = `Bearer ${tok}`;
+  const res = await fetch(base + url, { method, headers, body: payload });
+  if (raw) return res;
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data };
+}
+
+before(async () => {
+  delete process.env.LLM_BASE_URL; delete process.env.LLM_MODEL;
+  process.env.EXECUTOR = 'local';
+  await openDatabase(':memory:');
+  seedDatabase({ log: () => {} });
+  server = createApp().listen(0);
+  base = `http://127.0.0.1:${server.address().port}/api`;
+});
+after(() => server.close());
+
+test('auth: validation, register, login, me, wrong password', async () => {
+  assert.equal((await api('POST', '/auth/register', { name: 'A', email: 'bad', password: 'x' }, null)).status, 400);
+  const reg = await api('POST', '/auth/register', { name: 'Test Student', email: 'student@test.com', password: 'Passw0rd!' }, null);
+  assert.equal(reg.status, 201);
+  assert.equal((await api('POST', '/auth/register', { name: 'Dup', email: 'student@test.com', password: 'Passw0rd!' }, null)).status, 409);
+  assert.equal((await api('POST', '/auth/login', { email: 'student@test.com', password: 'wrong123' }, null)).status, 401);
+  const login = await api('POST', '/auth/login', { email: 'student@test.com', password: 'Passw0rd!' }, null);
+  token = login.data.token;
+  assert.equal((await api('GET', '/auth/me')).data.user.role, 'student');
+  assert.equal((await api('GET', '/dashboard', undefined, null)).status, 401);
+  const other = await api('POST', '/auth/register', { name: 'Other Person', email: 'other@test.com', password: 'Passw0rd!' }, null);
+  otherToken = other.data.token;
+  adminToken = (await api('POST', '/auth/login', { email: 'admin@prepai.local', password: 'Admin@12345' }, null)).data.token;
+  assert.ok(adminToken);
+});
+
+test('password reset flow', async () => {
+  const f = await api('POST', '/auth/forgot-password', { email: 'other@test.com' }, null);
+  const tok = new URL(f.data.devResetLink).searchParams.get('token');
+  assert.equal((await api('POST', '/auth/reset-password', { token: tok, password: 'NewPassw0rd' }, null)).status, 200);
+  assert.equal((await api('POST', '/auth/reset-password', { token: tok, password: 'NewPassw0rd' }, null)).status, 400); // single use
+  assert.equal((await api('POST', '/auth/login', { email: 'other@test.com', password: 'NewPassw0rd' }, null)).status, 200);
+});
+
+test('dashboard with no data reports insufficient data, not zeros', async () => {
+  const d = await api('GET', '/dashboard');
+  assert.equal(d.status, 200);
+  assert.equal(d.data.performance.overall.overall, null);
+  assert.equal(d.data.performance.overall.insufficientData, true);
+  assert.equal(d.data.performance.categories.aptitude.score, null);
+});
+
+test('profile update and validation', async () => {
+  const p = await api('PUT', '/profile', { college: 'XYZ Engineering College', degree: 'B.Tech', branch: 'CSE', graduation_year: 2026, cgpa: 8.4, technical_skills: ['SQL', 'Git', 'Data Structures', 'Algorithms', 'OOP'], programming_languages: ['Python', 'Java'], target_role: 'Software Engineer', career_interests: ['Software Development'] });
+  assert.equal(p.status, 200);
+  assert.equal(p.data.profile.target_role, 'Software Engineer');
+  assert.equal((await api('PUT', '/profile', { cgpa: 14 })).status, 400);
+});
+
+let aptId;
+test('aptitude assessment: start, submit with mix of answers, percentage + idempotency + ownership', async () => {
+  const s = await api('POST', '/assessments/start', { category: 'aptitude', section: 'Quantitative Aptitude', count: 8, timed: true });
+  assert.equal(s.status, 201);
+  assert.equal(s.data.questions.length, 8);
+  assert.equal(s.data.questions[0].correctIndex, undefined); // answers not leaked
+  aptId = s.data.id;
+  const answers = s.data.questions.map((q, i) => {
+    const correct = get('SELECT correct_index FROM questions WHERE id = ?', [q.id]).correct_index;
+    if (i < 5) return { questionId: q.id, selected: correct, timeSpentSec: 30 };
+    if (i < 7) return { questionId: q.id, selected: (correct + 1) % q.options.length, timeSpentSec: 40 };
+    return { questionId: q.id, selected: null };
+  });
+  assert.equal((await api('POST', `/assessments/${aptId}/submit`, { answers }, otherToken)).status, 404);
+  const r = await api('POST', `/assessments/${aptId}/submit`, { answers });
+  assert.equal(r.status, 200);
+  const res = r.data.result;
+  assert.deepEqual([res.correct, res.incorrect, res.unattempted, res.percentage], [5, 2, 1, 62.5]);
+  assert.equal(res.classification, 'Average');
+  assert.equal(res.review[0].explanation.length > 0, true);
+  const again = await api('POST', `/assessments/${aptId}/submit`, { answers: [] });
+  assert.equal(again.data.alreadySubmitted, true);
+  assert.equal(again.data.result.percentage, 62.5);
+});
+
+test('technical assessment with negative marking: 100% and 0% cases', async () => {
+  const s = await api('POST', '/assessments/start', { category: 'technical', section: 'Operating Systems', count: 4, negativeMarking: 0.25 });
+  const ans = (good) => s.data.questions.map((q) => { const c = get('SELECT correct_index FROM questions WHERE id = ?', [q.id]).correct_index; return { questionId: q.id, selected: good ? c : (c + 1) % 4 }; });
+  const r = await api('POST', `/assessments/${s.data.id}/submit`, { answers: ans(true) });
+  assert.equal(r.data.result.percentage, 100);
+  const s2 = await api('POST', '/assessments/start', { category: 'technical', section: 'Operating Systems', count: 4, negativeMarking: 0.25 });
+  const ans2 = s2.data.questions.map((q) => { const c = get('SELECT correct_index FROM questions WHERE id = ?', [q.id]).correct_index; return { questionId: q.id, selected: (c + 1) % 4 }; });
+  const r2 = await api('POST', `/assessments/${s2.data.id}/submit`, { answers: ans2 });
+  assert.equal(r2.data.result.percentage, 0);
+  assert.equal(r2.data.result.marksObtained, -1);
+  assert.equal(r2.data.result.previousPercentage, 100);
+  assert.equal(r2.data.result.change, -100);
+});
+
+test('bookmarks, library, revision test, company pattern', async () => {
+  const hist = await api('GET', '/assessments/history');
+  assert.equal(hist.data.attempts.length, 3);
+  const res = await api('GET', `/assessments/${aptId}`);
+  const qid = res.data.result.review[0].id;
+  assert.equal((await api('POST', `/assessments/bookmarks/${qid}`)).data.bookmarked, true);
+  assert.equal((await api('GET', '/assessments/bookmarks')).data.bookmarks.length, 1);
+  assert.ok((await api('GET', '/assessments/library')).data.questions.length >= 8);
+  const rev = await api('POST', '/assessments/start', { category: 'revision', count: 10 });
+  assert.equal(rev.status, 201);
+  const co = await api('POST', '/assessments/start', { category: 'company', company: 'TCS NQT', count: 10 });
+  assert.equal(co.status, 201);
+  assert.match(co.data.title, /pattern mock/);
+  const gen = await api('POST', '/assessments/generate', { section: 'Operating Systems' });
+  assert.equal(gen.status, 503); // honest: needs LLM
+});
+
+const PY_SUM = 'import sys\nd=sys.stdin.read().split()\nn=int(d[0])\nprint(sum(int(x) for x in d[1:1+n]))\n';
+test('coding: run samples, accepted, partial (wrong), compile error, hidden tests not leaked', async () => {
+  const list = await api('GET', '/coding/problems');
+  const p = list.data.problems.find((x) => x.slug === 'sum-of-array');
+  const detail = await api('GET', '/coding/problems/sum-of-array');
+  assert.equal(detail.data.hidden, undefined);
+  assert.equal(detail.data.hiddenCount, 3);
+  assert.equal(detail.data.solution, null); // locked before first submission
+  const run1 = await api('POST', '/coding/run', { problemId: p.id, language: 'python', code: PY_SUM });
+  assert.equal(run1.data.status, 'accepted');
+  const ok = await api('POST', '/coding/submit', { problemId: p.id, language: 'python', code: PY_SUM });
+  assert.equal(ok.data.status, 'accepted');
+  assert.equal(ok.data.percentage, 100);
+  for (const r of ok.data.results.filter((x) => x.kind === 'hidden')) { assert.equal(r.input, undefined); assert.equal(r.expected, undefined); assert.equal(r.stdout, undefined); }
+  // wrong for big numbers? -> print only first number: partial
+  const bad = await api('POST', '/coding/submit', { problemId: p.id, language: 'python', code: 'import sys\nd=sys.stdin.read().split()\nprint(d[1])\n' });
+  assert.ok(bad.data.percentage > 0 && bad.data.percentage < 100, `partial expected, got ${bad.data.percentage}`);
+  assert.equal(bad.data.status, 'partial');
+  const js = await api('POST', '/coding/submit', { problemId: p.id, language: 'javascript', code: "const d=require('fs').readFileSync(0,'utf8').trim().split(/\\s+/).map(BigInt);const n=Number(d[0]);let s=0n;for(let i=1;i<=n;i++)s+=d[i];console.log(s.toString())" });
+  assert.equal(js.data.status, 'accepted');
+  const c = await api('POST', '/coding/submit', { problemId: p.id, language: 'c', code: 'int main( { return 0; }' });
+  assert.equal(c.data.status, 'compile_error');
+  assert.equal(c.data.percentage, 0);
+  const tle = await api('POST', '/coding/run', { problemId: p.id, language: 'python', code: 'while True: pass' });
+  assert.equal(tle.data.status, 'time_limit');
+  const rte = await api('POST', '/coding/run', { problemId: p.id, language: 'python', code: 'raise ValueError("x")' });
+  assert.equal(rte.data.status, 'runtime_error');
+});
+
+test('coding reference solutions in C++ and Java are accepted (islands, two-sum)', async () => {
+  const list = (await api('GET', '/coding/problems')).data.problems;
+  const isl = list.find((x) => x.slug === 'number-of-islands');
+  const cpp = `#include <bits/stdc++.h>
+using namespace std;
+int main(){int r,c;cin>>r>>c;vector<string>g(r);for(auto&s:g)cin>>s;int cnt=0;
+for(int i=0;i<r;i++)for(int j=0;j<c;j++)if(g[i][j]=='1'){cnt++;stack<pair<int,int>>st;st.push({i,j});g[i][j]='0';
+while(!st.empty()){auto [x,y]=st.top();st.pop();int dx[]={1,-1,0,0},dy[]={0,0,1,-1};for(int k=0;k<4;k++){int a=x+dx[k],b=y+dy[k];if(a>=0&&b>=0&&a<r&&b<c&&g[a][b]=='1'){g[a][b]='0';st.push({a,b});}}}}
+cout<<cnt<<endl;}`;
+  const r1 = await api('POST', '/coding/submit', { problemId: isl.id, language: 'cpp', code: cpp });
+  assert.equal(r1.data.status, 'accepted', JSON.stringify(r1.data).slice(0, 400));
+  const ts = list.find((x) => x.slug === 'two-sum');
+  const java = `import java.util.*;
+public class Main{public static void main(String[] a){Scanner s=new Scanner(System.in);int n=s.nextInt();long t=s.nextLong();long[] v=new long[n];for(int i=0;i<n;i++)v[i]=s.nextLong();
+Map<Long,Integer> m=new HashMap<>();for(int j=0;j<n;j++){if(m.containsKey(t-v[j])){System.out.println(m.get(t-v[j])+" "+j);return;}m.putIfAbsent(v[j],j);}}}`;
+  const r2 = await api('POST', '/coding/submit', { problemId: ts.id, language: 'java', code: java });
+  assert.equal(r2.data.status, 'accepted', JSON.stringify(r2.data).slice(0, 400));
+});
+
+test('AI mock interview (rule-based evaluator): start, answer, evidence-based scores, finish, history', async () => {
+  const s = await api('POST', '/interview/start', { targetRole: 'Software Engineer', category: 'technical', interviewType: 'technical', difficulty: 'medium', durationMin: 9 });
+  assert.equal(s.status, 201);
+  assert.equal(s.data.total, 3);
+  const strong = 'A process is an independent program in execution with its own memory address space, while threads share the same memory of the process. Threads are lightweight, so context switching is faster and cheaper. For example, a browser may use threads for tabs; however shared memory needs synchronization because one thread can corrupt data, while a crashing process is isolated.';
+  const a1 = await api('POST', `/interview/${s.data.id}/answer`, { idx: s.data.current.idx, answer: strong });
+  assert.equal(a1.status, 200);
+  assert.equal(a1.data.evaluation.evaluator, 'rule-based');
+  assert.ok(a1.data.evaluation.feedback.evidence.length > 0);
+  const dup = await api('POST', `/interview/${s.data.id}/answer`, { idx: s.data.current.idx, answer: strong });
+  assert.equal(dup.status, 409);
+  const a2 = await api('POST', `/interview/${s.data.id}/answer`, { idx: a1.data.next.idx, answer: 'I am not sure.' });
+  assert.ok(a2.data.evaluation.percentage < a1.data.evaluation.percentage, 'weak answer must score lower than strong answer');
+  const fin = await api('POST', `/interview/${s.data.id}/finish`);
+  assert.equal(fin.data.status, 'completed');
+  assert.equal(typeof fin.data.report.overall, 'number');
+  assert.ok(fin.data.report.criteria.technical_knowledge.percentage !== null);
+  const h = await api('GET', '/interview/history');
+  assert.equal(h.data.stats.completed, 1);
+  assert.equal((await api('GET', `/interview/${s.data.id}`, undefined, otherToken)).status, 404);
+  const hr = await api('POST', '/interview/start', { targetRole: 'Software Engineer', category: 'hr', interviewType: 'hr', durationMin: 6 });
+  assert.equal(hr.data.rubric[2].key, 'structure'); // HR rubric used
+  assert.equal((await api('POST', '/interview/start', { targetRole: 'Software Engineer', category: 'resume' })).status, 400); // needs resume
+});
+
+function makePdf(text) {
+  const lines = text.split('\n');
+  const content = ['BT', '/F1 10 Tf', '12 TL', '50 780 Td', ...lines.map((l) => `(${l.replace(/[()\\]/g, '')}) '`), 'ET'].join('\n');
+  const objs = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>', `<< /Length ${content.length} >>\nstream\n${content}\nendstream`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
+  let out = '%PDF-1.4\n'; const offs = [];
+  objs.forEach((o, i) => { offs.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offs.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return Buffer.from(out, 'latin1');
+}
+export const SAMPLE_RESUME = `Test Student
+student@test.com | +91 98765 43210 | linkedin.com/in/teststudent | github.com/teststudent
+Summary
+Final year Computer Science student passionate about backend development.
+Education
+B.Tech Computer Science, XYZ Engineering College, 2022 - 2026, CGPA: 8.4
+Skills
+Python, Java, SQL, MySQL, Git, React, Node.js, Data Structures, Algorithms, OOP, Docker
+Communication, Teamwork, Problem Solving
+Projects
+Placement Preparation Portal
+- Developed a REST API with Node.js and MySQL used by 300+ students
+- Implemented JWT authentication and reduced page load time by 40%
+Smart Attendance System
+- Built a face recognition attendance app with Python and OpenCV
+Experience
+Software Intern, ABC Technologies
+- Automated report generation, saving 5 hours per week
+Certifications
+AWS Cloud Practitioner`;
+
+let resumeId;
+test('resume: rejects non-PDF, uploads PDF, extracts skills, JD matching, versions, questions', async () => {
+  const fd0 = new FormData(); fd0.append('resume', new Blob(['hello'], { type: 'text/plain' }), 'r.txt');
+  assert.equal((await api('POST', '/resume/upload', fd0)).status, 400);
+  const fd = new FormData(); fd.append('resume', new Blob([makePdf(SAMPLE_RESUME)], { type: 'application/pdf' }), 'resume.pdf');
+  const up = await api('POST', '/resume/upload', fd);
+  assert.equal(up.status, 201, JSON.stringify(up.data));
+  resumeId = up.data.resume.id;
+  const an = await api('POST', `/resume/${resumeId}/analyze`, { targetRole: 'Backend Developer', jobDescription: 'We need a backend developer skilled in Java, Spring Boot, SQL, REST APIs, Docker and Kubernetes.' });
+  assert.equal(an.status, 200);
+  const res = an.data.result;
+  assert.ok(res.extracted.technicalSkills.includes('Python'));
+  assert.ok(res.extracted.technicalSkills.includes('Docker'));
+  assert.ok(res.extracted.softSkills.includes('Teamwork'));
+  assert.ok(res.extracted.sectionsFound.includes('projects'));
+  assert.ok(res.jdMatch.missing.includes('Kubernetes'));
+  assert.ok(res.overall > 40 && res.overall <= 100, `overall ${res.overall}`);
+  const q = await api('GET', `/resume/${resumeId}/questions`);
+  assert.ok(q.data.questions.some((x) => /Placement Preparation Portal/.test(x.question)));
+  const iv = await api('POST', '/interview/start', { targetRole: 'Backend Developer', category: 'resume', durationMin: 9 });
+  assert.equal(iv.status, 201);
+});
+
+test('planner: create from data, complete task, adapt keeps history', async () => {
+  const p = await api('POST', '/planner', { goal: 'Campus placements', targetRole: 'Software Engineer', weeks: 2, minutesPerDay: 120 });
+  assert.equal(p.status, 201);
+  const ov = p.data.overview;
+  assert.ok(ov.tasks.length >= 14 * 2);
+  assert.ok(ov.plan.basis.weakTopics.length > 0);
+  const t = ov.today[0];
+  const done = await api('PATCH', `/planner/tasks/${t.id}`, { status: 'done' });
+  assert.equal(done.data.overview.progress.done >= 1, true);
+  const future = ov.tasks.find((x) => x.date > ov.today[0].date);
+  assert.equal((await api('PATCH', `/planner/tasks/${future.id}`, { status: 'done' })).status, 400);
+  const ad = await api('POST', '/planner/adapt');
+  assert.equal(ad.status, 200);
+  assert.ok(ad.data.overview.tasks.some((x) => x.id === t.id && x.status === 'done'));
+});
+
+test('tutor without LLM returns retrieval results, not canned text; history saved', async () => {
+  const m = await api('POST', '/tutor/message', { message: 'How do I calculate profit percentage when marked price and discount are given?' });
+  assert.equal(m.data.source, 'retrieval');
+  assert.ok(m.data.references.length > 0);
+  const sess = await api('GET', `/tutor/sessions/${m.data.sessionId}`);
+  assert.equal(sess.data.messages.length, 2);
+});
+
+test('dashboard, analytics, reports, career, skill gap, gamification, leaderboard', async () => {
+  const d = await api('GET', '/dashboard');
+  const perf = d.data.performance;
+  assert.equal(typeof perf.categories.aptitude.score, 'number');
+  assert.equal(perf.categories.technical.score, 50); // (100 + 0) / 2
+  assert.equal(typeof perf.overall.overall, 'number');
+  assert.ok(perf.resumeScore.score > 0);
+  assert.ok(d.data.gamification.xp > 0);
+  assert.ok(d.data.gamification.badges.some((b) => b.key === 'first_assessment'));
+  const a = await api('GET', '/analytics');
+  assert.ok(a.data.topics.length > 0);
+  assert.equal(a.data.answers.correct >= 9, true);
+  const html = await api('GET', '/analytics/report?period=weekly', undefined, token, true);
+  assert.match(await html.text(), /PrepAI Preparation Report/);
+  const csv = await api('GET', '/analytics/report?format=csv', undefined, token, true);
+  assert.match(await csv.text(), /^kind,category/);
+  const c = await api('GET', '/career');
+  assert.equal(c.data.recommendations.length, 5);
+  assert.ok(c.data.target.role === 'Software Engineer');
+  const g = await api('GET', '/skill-gap?role=Backend Developer');
+  assert.equal(g.data.role, 'Backend Developer');
+  assert.ok(Array.isArray(g.data.plan));
+  const lb = await api('GET', '/leaderboard');
+  assert.equal(lb.data.leaders[0].isMe, true);
+  const n = await api('GET', '/notifications');
+  assert.ok(n.data.notifications.length > 0);
+});
+
+test('admin: authorization, stats, question CRUD, CSV import, scoring weights', async () => {
+  assert.equal((await api('GET', '/admin/stats')).status, 403);
+  const st = await api('GET', '/admin/stats', undefined, adminToken);
+  assert.equal(st.data.students, 2);
+  const q = { category: 'aptitude', section: 'Quantitative Aptitude', topic: 'Percentages', difficulty: 'easy', question: 'What is 10% of 200?', options: ['10', '20', '30', '40'], correct_index: 1, explanation: '0.1 × 200 = 20', company: 'TCS', year: 2023, is_previous_year: true };
+  const c = await api('POST', '/admin/questions', q, adminToken);
+  assert.equal(c.status, 201);
+  assert.equal((await api('POST', '/admin/questions', { ...q, correct_index: 7 }, adminToken)).status, 400);
+  const csv = 'category,section,topic,difficulty,question,option_a,option_b,option_c,option_d,correct,explanation,company,year,is_previous_year\naptitude,Logical Reasoning,Number Series,easy,"Next: 1, 2, 4, 8, ?",12,14,16,18,C,Doubling,Infosys,2022,yes\naptitude,bad\n';
+  const imp = await api('POST', '/admin/questions/import', { format: 'csv', data: csv }, adminToken);
+  assert.equal(imp.data.imported, 1);
+  assert.equal(imp.data.errors.length, 1);
+  const cat = await api('GET', '/assessments/catalog');
+  assert.equal(cat.data.previousYearCount, 2);
+  const del = await api('DELETE', `/admin/questions/${c.data.id}`, undefined, adminToken);
+  assert.equal(del.data.deleted, true);
+  const used = get('SELECT question_id FROM assessment_answers LIMIT 1').question_id;
+  assert.equal((await api('DELETE', `/admin/questions/${used}`, undefined, adminToken)).data.deactivated, true);
+  assert.equal((await api('PUT', '/admin/settings/scoring', { weights: { aptitude: 50, technical: 50, coding: 0, interview: 10 }, categoryWindow: 5 }, adminToken)).status, 400);
+  assert.equal((await api('PUT', '/admin/settings/scoring', { weights: { aptitude: 40, technical: 30, coding: 20, interview: 10 }, categoryWindow: 5 }, adminToken)).status, 200);
+  const stu = await api('GET', '/admin/students?search=other', undefined, adminToken);
+  const oid = stu.data.students[0].id;
+  await api('PATCH', `/admin/students/${oid}`, { is_active: false }, adminToken);
+  assert.equal((await api('GET', '/auth/me', undefined, otherToken)).status, 401);
+});
+
+test('data persists to a database file and survives reopen', async () => {
+  const file = path.join(__dirname, 'tmp-persist.sqlite');
+  fs.rmSync(file, { force: true });
+  const db = await import('../db.js');
+  await db.openDatabase(file);
+  db.run("INSERT INTO settings (key, value) VALUES ('probe', '\"ok\"')");
+  await db.openDatabase(file);
+  assert.equal(json.parse(db.get("SELECT value FROM settings WHERE key = 'probe'").value), 'ok');
+  fs.rmSync(file, { force: true });
+});
