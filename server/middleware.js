@@ -14,19 +14,25 @@ export function signToken(user) {
   return jwt.sign({ sub: user.id, role: user.role }, jwtSecret(), { expiresIn: process.env.JWT_EXPIRES_IN || '7d' });
 }
 
-export function auth(req, res, next) {
+export async function auth(req, res, next) {
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7) : null;
   if (!token) return res.status(401).json({ error: 'Authentication required' });
+  let payload;
   try {
-    const payload = jwt.verify(token, jwtSecret());
-    const user = get('SELECT id, name, email, role, is_active FROM users WHERE id = ?', [payload.sub]);
-    if (!user || !user.is_active) return res.status(401).json({ error: 'Account not found or deactivated' });
-    req.user = user;
-    next();
+    payload = jwt.verify(token, jwtSecret());
   } catch {
     return res.status(401).json({ error: 'Session expired — please log in again' });
   }
+  let user;
+  try {
+    user = await get('SELECT id, name, email, role, is_active FROM users WHERE id = ?', [payload.sub]);
+  } catch (e) {
+    return next(e); // database failure → 500 via errorHandler, not a misleading "session expired"
+  }
+  if (!user || !user.is_active) return res.status(401).json({ error: 'Account not found or deactivated' });
+  req.user = user;
+  next();
 }
 
 export function requireAdmin(req, res, next) {

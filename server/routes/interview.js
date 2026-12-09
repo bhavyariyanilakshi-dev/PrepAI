@@ -17,11 +17,11 @@ r.use(auth);
 const CATEGORIES = ['mixed', 'hr', 'behavioral', 'situational', 'technical', 'programming', 'project', 'resume', 'role'];
 const shuffle = (a) => { const x = a.slice(); for (let i = x.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [x[i], x[j]] = [x[j], x[i]]; } return x; };
 
-r.get('/config', (req, res) => {
-  const resume = get('SELECT id, filename, version, uploaded_at FROM resumes WHERE user_id = ? ORDER BY id DESC LIMIT 1', [req.user.id]);
-  const profile = get('SELECT target_role FROM profiles WHERE user_id = ?', [req.user.id]);
+r.get('/config', ah(async (req, res) => {
+  const resume = await get('SELECT id, filename, version, uploaded_at FROM resumes WHERE user_id = ? ORDER BY id DESC LIMIT 1', [req.user.id]);
+  const profile = await get('SELECT target_role FROM profiles WHERE user_id = ?', [req.user.id]);
   res.json({ roles: ROLE_NAMES, categories: CATEGORIES, llm: llmInfo(), latestResume: resume, targetRole: profile?.target_role || null });
-});
+}));
 
 const startSchema = z.object({
   targetRole: z.string().trim().min(2).max(80),
@@ -32,8 +32,8 @@ const startSchema = z.object({
   useResume: z.boolean().default(true),
 });
 
-function bankQuestions({ categories, role, difficulty, n, exclude = new Set() }) {
-  const rows = all(`SELECT * FROM interview_questions WHERE is_active = 1 AND category IN (${categories.map(() => '?').join(',')}) AND (role IS NULL OR role = ?)`, [...categories, role]);
+async function bankQuestions({ categories, role, difficulty, n, exclude = new Set() }) {
+  const rows = await all(`SELECT * FROM interview_questions WHERE is_active = 1 AND category IN (${categories.map(() => '?').join(',')}) AND (role IS NULL OR role = ?)`, [...categories, role]);
   const diffRank = { easy: 1, medium: 2, hard: 3 };
   const filtered = rows.filter((q) => !exclude.has(q.id));
   // role-specific first, then matching difficulty, then the rest (each group shuffled)
@@ -45,9 +45,9 @@ r.post('/start', validate(startSchema), ah(async (req, res) => {
   const b = req.body;
   const uid = req.user.id;
   const n = Math.max(3, Math.min(12, Math.round(b.durationMin / 3)));
-  const resumeRow = b.useResume ? get('SELECT id, text FROM resumes WHERE user_id = ? ORDER BY id DESC LIMIT 1', [uid]) : null;
+  const resumeRow = b.useResume ? await get('SELECT id, text FROM resumes WHERE user_id = ? ORDER BY id DESC LIMIT 1', [uid]) : null;
   const parsed = resumeRow ? parseResume(resumeRow.text) : null;
-  const profile = get('SELECT degree, branch, technical_skills, programming_languages FROM profiles WHERE user_id = ?', [uid]) || {};
+  const profile = await get('SELECT degree, branch, technical_skills, programming_languages FROM profiles WHERE user_id = ?', [uid]) || {};
   const resumeSummary = parsed ? `skills: ${parsed.technicalSkills.join(', ')}; projects: ${parsed.projects.map((p) => p.title).slice(0, 4).join(' | ')}` : null;
   const profileSummary = `${profile.degree || ''} ${profile.branch || ''}; skills: ${[...json.parse(profile.technical_skills, []), ...json.parse(profile.programming_languages, [])].join(', ')}`;
 
@@ -71,25 +71,27 @@ r.post('/start', validate(startSchema), ah(async (req, res) => {
     if (b.category === 'mixed' || b.category === 'role') cats = b.interviewType === 'hr' ? hrCats : [...techCats, 'behavioral'];
     else if (wantsResume) cats = b.interviewType === 'hr' ? hrCats : techCats;
     else cats = [b.category];
-    questions.push(...bankQuestions({ categories: cats, role: b.targetRole, difficulty: b.difficulty, n: n - questions.length }));
+    questions.push(...await bankQuestions({ categories: cats, role: b.targetRole, difficulty: b.difficulty, n: n - questions.length }));
   }
-  if (questions.length < n) questions.push(...bankQuestions({ categories: b.interviewType === 'hr' ? hrCats : [...techCats, ...hrCats], role: b.targetRole, difficulty: b.difficulty, n: n - questions.length, exclude: new Set(questions.map((q) => q.bank_question_id).filter(Boolean)) }));
+  if (questions.length < n) questions.push(...await bankQuestions({ categories: b.interviewType === 'hr' ? hrCats : [...techCats, ...hrCats], role: b.targetRole, difficulty: b.difficulty, n: n - questions.length, exclude: new Set(questions.map((q) => q.bank_question_id).filter(Boolean)) }));
   // always open with an introduction for HR / mixed interviews
   if ((b.interviewType === 'hr' || b.category === 'mixed') && !questions.some((q) => /tell me about yourself/i.test(q.question))) {
-    const intro = bankQuestions({ categories: ['hr'], role: b.targetRole, difficulty: 'easy', n: 10 }).find((q) => /tell me about yourself/i.test(q.question));
+    const intro = (await bankQuestions({ categories: ['hr'], role: b.targetRole, difficulty: 'easy', n: 10 })).find((q) => /tell me about yourself/i.test(q.question));
     if (intro) questions = [intro, ...questions].slice(0, n);
   }
   questions = questions.slice(0, n);
   if (!questions.length) return res.status(500).json({ error: 'No interview questions available.' });
 
-  const id = transaction(() => {
-    const x = run(`INSERT INTO interviews (user_id, target_role, category, interview_type, difficulty, duration_min, num_questions, resume_id)
+  const id = await transaction(async () => {
+    const x = await run(`INSERT INTO interviews (user_id, target_role, category, interview_type, difficulty, duration_min, num_questions, resume_id)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [uid, b.targetRole, b.category, b.interviewType, b.difficulty, b.durationMin, questions.length, resumeRow?.id || null]);
-    questions.forEach((q, i) => run('INSERT INTO interview_turns (interview_id, idx, question, question_type, bank_question_id, key_points, sample_answer) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [x.lastInsertRowid, i, q.question, q.question_type, q.bank_question_id || null, JSON.stringify(q.key_points || []), q.sample_answer || null]));
+    for (const [i, q] of questions.entries()) {
+      await run('INSERT INTO interview_turns (interview_id, idx, question, question_type, bank_question_id, key_points, sample_answer) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [x.lastInsertRowid, i, q.question, q.question_type, q.bank_question_id || null, JSON.stringify(q.key_points || []), q.sample_answer || null]);
+    }
     return x.lastInsertRowid;
   });
-  res.status(201).json({ ...state(id, uid), notes });
+  res.status(201).json({ ...await state(id, uid), notes });
 }));
 
 function turnView(t, reveal) {
@@ -98,10 +100,10 @@ function turnView(t, reveal) {
   return { ...base, answer: t.answer, answerMode: t.answer_mode, percentage: t.percentage, scores: json.parse(t.scores, null), feedback: json.parse(t.feedback, null), evaluator: t.evaluator };
 }
 
-function state(id, uid) {
-  const iv = get('SELECT * FROM interviews WHERE id = ? AND user_id = ?', [id, uid]);
+async function state(id, uid) {
+  const iv = await get('SELECT * FROM interviews WHERE id = ? AND user_id = ?', [id, uid]);
   if (!iv) return null;
-  const turns = all('SELECT * FROM interview_turns WHERE interview_id = ? ORDER BY idx', [id]);
+  const turns = await all('SELECT * FROM interview_turns WHERE interview_id = ? ORDER BY idx', [id]);
   const answered = turns.filter((t) => t.answered_at && t.answered_at !== 'pending');
   const current = iv.status === 'in_progress' ? turns.find((t) => !t.answered_at || t.answered_at === 'pending') : null;
   return {
@@ -122,8 +124,8 @@ function reportView(iv) {
   };
 }
 
-r.get('/history', (req, res) => {
-  const rows = all(`SELECT id, target_role, category, interview_type, difficulty, num_questions, status, overall_percentage, criteria, started_at, ended_at, evaluator
+r.get('/history', ah(async (req, res) => {
+  const rows = await all(`SELECT id, target_role, category, interview_type, difficulty, num_questions, status, overall_percentage, criteria, started_at, ended_at, evaluator
                     FROM interviews WHERE user_id = ? ORDER BY id DESC LIMIT 50`, [req.user.id]);
   const done = rows.filter((x) => x.status === 'completed');
   res.json({
@@ -137,47 +139,47 @@ r.get('/history', (req, res) => {
       change: done.length > 1 ? Math.round((done[0].overall_percentage - done[1].overall_percentage) * 100) / 100 : null,
     },
   });
-});
+}));
 
-r.get('/:id', (req, res) => {
-  const s = state(Number(req.params.id), req.user.id);
+r.get('/:id', ah(async (req, res) => {
+  const s = await state(Number(req.params.id), req.user.id);
   if (!s) return res.status(404).json({ error: 'Interview not found' });
   res.json(s);
-});
+}));
 
 r.post('/:id/answer', validate(z.object({ idx: z.number().int().min(0), answer: z.string().max(8000), mode: z.enum(['text', 'voice']).default('text') })), ah(async (req, res) => {
-  const iv = get('SELECT * FROM interviews WHERE id = ? AND user_id = ?', [Number(req.params.id), req.user.id]);
+  const iv = await get('SELECT * FROM interviews WHERE id = ? AND user_id = ?', [Number(req.params.id), req.user.id]);
   if (!iv) return res.status(404).json({ error: 'Interview not found' });
   if (iv.status !== 'in_progress') return res.status(409).json({ error: 'This interview has already ended' });
-  const turn = get('SELECT * FROM interview_turns WHERE interview_id = ? AND idx = ?', [iv.id, req.body.idx]);
+  const turn = await get('SELECT * FROM interview_turns WHERE interview_id = ? AND idx = ?', [iv.id, req.body.idx]);
   if (!turn) return res.status(404).json({ error: 'Question not found' });
-  if (turn.answered_at) return res.status(409).json({ error: 'This question was already answered', state: state(iv.id, req.user.id) });
-  const firstOpen = get('SELECT MIN(idx) AS i FROM interview_turns WHERE interview_id = ? AND answered_at IS NULL', [iv.id]).i;
+  if (turn.answered_at) return res.status(409).json({ error: 'This question was already answered', state: await state(iv.id, req.user.id) });
+  const firstOpen = (await get('SELECT MIN(idx) AS i FROM interview_turns WHERE interview_id = ? AND answered_at IS NULL', [iv.id])).i;
   if (firstOpen !== turn.idx) return res.status(409).json({ error: 'Please answer the current question first' });
   // mark as being answered to prevent duplicate concurrent submissions
-  const lock = run("UPDATE interview_turns SET answered_at = 'pending' WHERE id = ? AND answered_at IS NULL", [turn.id]);
+  const lock = await run("UPDATE interview_turns SET answered_at = 'pending' WHERE id = ? AND answered_at IS NULL", [turn.id]);
   if (!lock.changes) return res.status(409).json({ error: 'Answer already being processed' });
   try {
     const ev = await evaluateAnswer({ question: turn.question, answer: req.body.answer, keyPoints: json.parse(turn.key_points, []), sampleAnswer: turn.sample_answer, interviewType: iv.interview_type, role: iv.target_role, difficulty: iv.difficulty });
     const feedback = { explanation: ev.explanation, did_well: ev.did_well, missing: ev.missing, improvements: ev.improvements, better_answer: ev.better_answer, evidence: ev.evidence };
-    run("UPDATE interview_turns SET answer = ?, answer_mode = ?, scores = ?, percentage = ?, feedback = ?, evaluator = ?, answered_at = datetime('now') WHERE id = ?",
+    await run("UPDATE interview_turns SET answer = ?, answer_mode = ?, scores = ?, percentage = ?, feedback = ?, evaluator = ?, answered_at = utc_now_text() WHERE id = ?",
       [req.body.answer, req.body.mode, JSON.stringify(ev.scores), ev.percentage, JSON.stringify(feedback), ev.evaluator, turn.id]);
   } catch (e) {
-    run('UPDATE interview_turns SET answered_at = NULL WHERE id = ?', [turn.id]);
+    await run('UPDATE interview_turns SET answered_at = NULL WHERE id = ?', [turn.id]);
     throw e;
   }
-  const s = state(iv.id, req.user.id);
+  const s = await state(iv.id, req.user.id);
   res.json({ evaluation: s.answered.find((t) => t.idx === turn.idx), next: s.current, done: !s.current, state: s });
 }));
 
 r.post('/:id/finish', ah(async (req, res) => {
-  const iv = get('SELECT * FROM interviews WHERE id = ? AND user_id = ?', [Number(req.params.id), req.user.id]);
+  const iv = await get('SELECT * FROM interviews WHERE id = ? AND user_id = ?', [Number(req.params.id), req.user.id]);
   if (!iv) return res.status(404).json({ error: 'Interview not found' });
-  if (iv.status === 'completed') return res.json(state(iv.id, req.user.id));
-  const turns = all("SELECT * FROM interview_turns WHERE interview_id = ? AND answered_at IS NOT NULL AND answered_at != 'pending' ORDER BY idx", [iv.id]);
+  if (iv.status === 'completed') return res.json(await state(iv.id, req.user.id));
+  const turns = await all("SELECT * FROM interview_turns WHERE interview_id = ? AND answered_at IS NOT NULL AND answered_at != 'pending' ORDER BY idx", [iv.id]);
   if (!turns.length) {
-    run("UPDATE interviews SET status = 'abandoned', ended_at = datetime('now') WHERE id = ?", [iv.id]);
-    return res.json({ ...state(iv.id, req.user.id), message: 'Interview ended without any answers, so no score was recorded.' });
+    await run("UPDATE interviews SET status = 'abandoned', ended_at = utc_now_text() WHERE id = ?", [iv.id]);
+    return res.json({ ...await state(iv.id, req.user.id), message: 'Interview ended without any answers, so no score was recorded.' });
   }
   const rubric = rubricFor(iv.interview_type);
   const criteria = {};
@@ -195,13 +197,13 @@ r.post('/:id/finish', ah(async (req, res) => {
   const unanswered = iv.num_questions - turns.length;
   if (unanswered > 0) suggestions.unshift(`You ended with ${unanswered} unanswered question(s); the score is based on the ${turns.length} answered.`);
   const evaluator = [...new Set(turns.map((t) => t.evaluator))].join('+');
-  run(`UPDATE interviews SET status = 'completed', ended_at = datetime('now'), overall_percentage = ?, criteria = ?, strengths = ?, weaknesses = ?, suggestions = ?, recommended_topics = ?, evaluator = ? WHERE id = ?`,
+  await run(`UPDATE interviews SET status = 'completed', ended_at = utc_now_text(), overall_percentage = ?, criteria = ?, strengths = ?, weaknesses = ?, suggestions = ?, recommended_topics = ?, evaluator = ? WHERE id = ?`,
     [overall, JSON.stringify(criteria), JSON.stringify(strengths), JSON.stringify(weaknesses), JSON.stringify(suggestions), JSON.stringify(recommendedTopics), evaluator, iv.id]);
-  run("DELETE FROM interview_turns WHERE interview_id = ? AND (answered_at IS NULL OR answered_at = 'pending')", [iv.id]);
-  run('UPDATE interviews SET num_questions = ? WHERE id = ?', [turns.length, iv.id]);
-  const badges = recordActivity(req.user.id, 'interview', `Mock interview (${iv.target_role}): ${overall}%`, 30, iv.id);
-  autoCompleteTasks(req.user.id, { category: 'interview' });
-  res.json({ ...state(iv.id, req.user.id), xpEarned: 30, badges });
+  await run("DELETE FROM interview_turns WHERE interview_id = ? AND (answered_at IS NULL OR answered_at = 'pending')", [iv.id]);
+  await run('UPDATE interviews SET num_questions = ? WHERE id = ?', [turns.length, iv.id]);
+  const badges = await recordActivity(req.user.id, 'interview', `Mock interview (${iv.target_role}): ${overall}%`, 30, iv.id);
+  await autoCompleteTasks(req.user.id, { category: 'interview' });
+  res.json({ ...await state(iv.id, req.user.id), xpEarned: 30, badges });
 }));
 
 export default r;

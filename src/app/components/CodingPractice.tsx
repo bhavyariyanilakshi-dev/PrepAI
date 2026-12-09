@@ -6,7 +6,7 @@ import { Card, PageHeader, Loading, ErrorBox, Empty, Pct, ClassBadge, Badge, use
 import { api } from '../lib/api';
 
 const diffColor: Record<string, string> = { easy: 'text-emerald-300 border-emerald-500/30', medium: 'text-yellow-300 border-yellow-500/30', hard: 'text-red-300 border-red-500/30' };
-const statusLabel: Record<string, string> = { accepted: 'Accepted', partial: 'Partially correct', wrong_answer: 'Wrong answer', compile_error: 'Compilation error', runtime_error: 'Runtime error', time_limit: 'Time limit exceeded', passed: 'Passed', custom: 'Ran with custom input' };
+const statusLabel: Record<string, string> = { accepted: 'Accepted', partial: 'Partially correct', wrong_answer: 'Wrong answer', compile_error: 'Compilation error', runtime_error: 'Runtime error', time_limit: 'Time limit exceeded', memory_limit: 'Memory limit exceeded', error: 'Internal execution error',passed: 'Passed', custom: 'Ran with custom input' };
 
 export function CodingPractice() {
   const [params] = useSearchParams();
@@ -87,6 +87,14 @@ export function CodingProblem() {
   const [tab, setTab] = useState<'problem' | 'solution' | 'submissions'>('problem');
   const codeKey = `prepai_code_${slug}_${lang}`;
 
+  // If the remembered/default language can't run on this server, switch to the first one that can.
+  useEffect(() => {
+    const avail = info?.executor?.available;
+    if (!avail || avail[lang] !== false) return;
+    const first = Object.keys(avail).find((k) => avail[k]);
+    if (first) setLang(first);
+  }, [info]); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
     if (!p) return;
     let saved: string | null = null;
@@ -157,7 +165,7 @@ export function CodingProblem() {
             <Editor value={code} onChange={setCode} />
             <label className="flex items-center gap-2 text-sm mt-3"><input type="checkbox" checked={useCustom} onChange={(e) => setUseCustom(e.target.checked)} /> Run with custom input</label>
             {useCustom && <textarea className={`${input} font-mono text-sm mt-2 h-24`} value={custom} onChange={(e) => setCustom(e.target.value)} placeholder="Custom stdin" />}
-            {unavailable && <p className="text-xs text-orange-300 mt-2">This language's compiler/runtime isn't installed on the server machine. Install it or choose another language.</p>}
+            {unavailable && <p className="text-xs text-orange-300 mt-2">{info?.executor?.mode === 'docker' ? (info.executor.dockerRunning ? `The sandbox image for this language (${info.executor.images?.[lang]}) isn't installed on the server yet. Choose another language or ask the administrator to install it.` : 'Docker is not running on the server, so code cannot be executed right now.') : "This language's compiler/runtime isn't installed on the server machine. Install it or choose another language."}</p>}
             <div className="flex gap-3 mt-4">
               <button disabled={!!busy || !code.trim()} onClick={() => exec('run')} className={btnGhost}>{busy === 'run' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />} Run</button>
               <button disabled={!!busy || !code.trim()} onClick={() => exec('submit')} className={btnPrimary}>{busy === 'submit' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} Submit</button>

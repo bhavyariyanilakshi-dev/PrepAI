@@ -20,27 +20,27 @@ export const BADGES = {
 const today = () => new Date().toISOString().slice(0, 10);
 
 /** Record an activity, award XP, update streak and evaluate badges. Returns newly earned badges. */
-export function recordActivity(userId, type, description, xp = 0, refId = null) {
-  run('INSERT INTO activities (user_id, type, description, xp, ref_id) VALUES (?, ?, ?, ?, ?)', [userId, type, description, xp, refId]);
-  const u = get('SELECT xp, streak, best_streak, last_active_date FROM users WHERE id = ?', [userId]);
+export async function recordActivity(userId, type, description, xp = 0, refId = null) {
+  await run('INSERT INTO activities (user_id, type, description, xp, ref_id) VALUES (?, ?, ?, ?, ?)', [userId, type, description, xp, refId]);
+  const u = await get('SELECT xp, streak, best_streak, last_active_date FROM users WHERE id = ?', [userId]);
   const t = today();
   let streak = u.streak;
   if (u.last_active_date !== t) {
     const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
     streak = u.last_active_date === yesterday ? u.streak + 1 : 1;
   }
-  run('UPDATE users SET xp = xp + ?, streak = ?, best_streak = MAX(best_streak, ?), last_active_date = ? WHERE id = ?', [xp, streak, streak, t, userId]);
-  return checkBadges(userId);
+  await run('UPDATE users SET xp = xp + ?, streak = ?, best_streak = GREATEST(best_streak, ?), last_active_date = ? WHERE id = ?', [xp, streak, streak, t, userId]);
+  return await checkBadges(userId);
 }
 
-export function checkBadges(userId) {
-  const u = get('SELECT xp, streak FROM users WHERE id = ?', [userId]);
-  const nAssess = get("SELECT COUNT(*) AS c FROM assessments WHERE user_id = ? AND status = 'submitted'", [userId]).c;
-  const perfect = get("SELECT COUNT(*) AS c FROM assessments WHERE user_id = ? AND status = 'submitted' AND percentage = 100 AND (correct + incorrect + unattempted) >= 5", [userId]).c;
-  const solved = get("SELECT COUNT(DISTINCT problem_id) AS c FROM coding_submissions WHERE user_id = ? AND status = 'accepted'", [userId]).c;
-  const interviews = get("SELECT COUNT(*) AS c, MAX(overall_percentage) AS best FROM interviews WHERE user_id = ? AND status = 'completed'", [userId]);
-  const resume = get('SELECT COUNT(*) AS c FROM resume_analyses WHERE user_id = ?', [userId]).c;
-  const tasks = get("SELECT COUNT(*) AS c FROM study_tasks WHERE user_id = ? AND status = 'done'", [userId]).c;
+export async function checkBadges(userId) {
+  const u = await get('SELECT xp, streak FROM users WHERE id = ?', [userId]);
+  const nAssess = (await get("SELECT COUNT(*) AS c FROM assessments WHERE user_id = ? AND status = 'submitted'", [userId])).c;
+  const perfect = (await get("SELECT COUNT(*) AS c FROM assessments WHERE user_id = ? AND status = 'submitted' AND percentage = 100 AND (correct + incorrect + unattempted) >= 5", [userId])).c;
+  const solved = (await get("SELECT COUNT(DISTINCT problem_id) AS c FROM coding_submissions WHERE user_id = ? AND status = 'accepted'", [userId])).c;
+  const interviews = await get("SELECT COUNT(*) AS c, MAX(overall_percentage) AS best FROM interviews WHERE user_id = ? AND status = 'completed'", [userId]);
+  const resume = (await get('SELECT COUNT(*) AS c FROM resume_analyses WHERE user_id = ?', [userId])).c;
+  const tasks = (await get("SELECT COUNT(*) AS c FROM study_tasks WHERE user_id = ? AND status = 'done'", [userId])).c;
   const conditions = {
     first_assessment: nAssess >= 1, ten_assessments: nAssess >= 10, perfect_score: perfect >= 1,
     streak_3: u.streak >= 3, streak_7: u.streak >= 7,
@@ -48,20 +48,20 @@ export function checkBadges(userId) {
     first_interview: interviews.c >= 1, interview_80: (interviews.best || 0) >= 80,
     resume_analyzed: resume >= 1, xp_500: u.xp >= 500, xp_2000: u.xp >= 2000, planner_10: tasks >= 10,
   };
-  const earned = new Set(all('SELECT badge_key FROM badges_earned WHERE user_id = ?', [userId]).map((r) => r.badge_key));
+  const earned = new Set((await all('SELECT badge_key FROM badges_earned WHERE user_id = ?', [userId])).map((r) => r.badge_key));
   const fresh = [];
   for (const [key, ok] of Object.entries(conditions)) {
     if (ok && !earned.has(key)) {
-      run('INSERT OR IGNORE INTO badges_earned (user_id, badge_key) VALUES (?, ?)', [userId, key]);
-      notify(userId, `Badge unlocked: ${BADGES[key].icon} ${BADGES[key].name}`, BADGES[key].desc, '/profile');
+      await run('INSERT INTO badges_earned (user_id, badge_key) VALUES (?, ?) ON CONFLICT DO NOTHING', [userId, key]);
+      await notify(userId, `Badge unlocked: ${BADGES[key].icon} ${BADGES[key].name}`, BADGES[key].desc, '/profile');
       fresh.push({ key, ...BADGES[key] });
     }
   }
   return fresh;
 }
 
-export function notify(userId, title, body = null, link = null) {
-  run('INSERT INTO notifications (user_id, title, body, link) VALUES (?, ?, ?, ?)', [userId, title, body, link]);
+export async function notify(userId, title, body = null, link = null) {
+  await run('INSERT INTO notifications (user_id, title, body, link) VALUES (?, ?, ?, ?)', [userId, title, body, link]);
 }
 
 function weekStart() {
@@ -71,21 +71,21 @@ function weekStart() {
   return d.toISOString().slice(0, 10);
 }
 
-export function weeklyChallenges(userId) {
+export async function weeklyChallenges(userId) {
   const ws = weekStart();
-  const count = (type) => get('SELECT COUNT(*) AS c FROM activities WHERE user_id = ? AND type = ? AND created_at >= ?', [userId, type, ws]).c;
-  const solvedThisWeek = get("SELECT COUNT(DISTINCT problem_id) AS c FROM coding_submissions WHERE user_id = ? AND status = 'accepted' AND created_at >= ?", [userId, ws]).c;
+  const count = async (type) => (await get('SELECT COUNT(*) AS c FROM activities WHERE user_id = ? AND type = ? AND created_at >= ?', [userId, type, ws])).c;
+  const solvedThisWeek = (await get("SELECT COUNT(DISTINCT problem_id) AS c FROM coding_submissions WHERE user_id = ? AND status = 'accepted' AND created_at >= ?", [userId, ws])).c;
   return [
-    { key: 'assess5', title: 'Complete 5 assessments', progress: count('assessment'), target: 5, xp: 50 },
+    { key: 'assess5', title: 'Complete 5 assessments', progress: await count('assessment'), target: 5, xp: 50 },
     { key: 'code3', title: 'Solve 3 coding problems', progress: solvedThisWeek, target: 3, xp: 60 },
-    { key: 'interview1', title: 'Finish 1 AI mock interview', progress: count('interview'), target: 1, xp: 40 },
-    { key: 'tasks7', title: 'Complete 7 study-plan tasks', progress: count('task'), target: 7, xp: 35 },
+    { key: 'interview1', title: 'Finish 1 AI mock interview', progress: await count('interview'), target: 1, xp: 40 },
+    { key: 'tasks7', title: 'Complete 7 study-plan tasks', progress: await count('task'), target: 7, xp: 35 },
   ].map((c) => ({ ...c, progress: Math.min(c.progress, c.target), completed: c.progress >= c.target, weekStart: ws }));
 }
 
-export function gamificationSummary(userId) {
-  const u = get('SELECT xp, streak, best_streak, last_active_date FROM users WHERE id = ?', [userId]);
-  const earned = all('SELECT badge_key, earned_at FROM badges_earned WHERE user_id = ? ORDER BY earned_at DESC', [userId]);
+export async function gamificationSummary(userId) {
+  const u = await get('SELECT xp, streak, best_streak, last_active_date FROM users WHERE id = ?', [userId]);
+  const earned = await all('SELECT badge_key, earned_at FROM badges_earned WHERE user_id = ? ORDER BY earned_at DESC', [userId]);
   const level = Math.floor(u.xp / 250) + 1;
   const activeStreak = u.last_active_date && (u.last_active_date === today() || u.last_active_date === new Date(Date.now() - 86400000).toISOString().slice(0, 10)) ? u.streak : 0;
   const milestones = [100, 500, 1000, 2000, 5000];
@@ -94,6 +94,6 @@ export function gamificationSummary(userId) {
     badges: earned.map((b) => ({ key: b.badge_key, earnedAt: b.earned_at, ...BADGES[b.badge_key] })),
     allBadges: Object.entries(BADGES).map(([key, b]) => ({ key, ...b, earned: earned.some((e) => e.badge_key === key) })),
     nextMilestone: milestones.find((m) => m > u.xp) || null,
-    challenges: weeklyChallenges(userId),
+    challenges: await weeklyChallenges(userId),
   };
 }

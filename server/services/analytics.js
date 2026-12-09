@@ -3,19 +3,19 @@
 import { all, get, json, getSetting } from '../db.js';
 import { DEFAULT_SCORING, categoryScore, overallScore, classify, improvement, percentage } from '../scoring.js';
 
-export function scoringConfig() {
-  return { ...DEFAULT_SCORING, ...(getSetting('scoring', DEFAULT_SCORING) || {}) };
+export async function scoringConfig() {
+  return { ...DEFAULT_SCORING, ...(await getSetting('scoring', DEFAULT_SCORING) || {}) };
 }
 
 /** Completed attempt percentages per category, newest first. */
-export function categoryHistory(userId, sinceIso = null) {
+export async function categoryHistory(userId, sinceIso = null) {
   const since = sinceIso ? ' AND submitted_at >= @since' : '';
-  const mcq = all(`SELECT id, category, title, percentage, marks_obtained, max_marks, correct, incorrect, unattempted, time_taken_sec, submitted_at AS date
+  const mcq = await all(`SELECT id, category, title, percentage, marks_obtained, max_marks, correct, incorrect, unattempted, time_taken_sec, submitted_at AS date
                    FROM assessments WHERE user_id = @u AND status = 'submitted'${since} ORDER BY submitted_at DESC, id DESC`, { u: userId, since: sinceIso });
-  const interviews = all(`SELECT id, 'interview' AS category, target_role || ' – ' || category AS title, overall_percentage AS percentage, ended_at AS date
+  const interviews = await all(`SELECT id, 'interview' AS category, target_role || ' – ' || category AS title, overall_percentage AS percentage, ended_at AS date
                           FROM interviews WHERE user_id = @u AND status = 'completed'${sinceIso ? ' AND ended_at >= @since' : ''} ORDER BY ended_at DESC, id DESC`, { u: userId, since: sinceIso });
   // coding: one data point per submission (each graded by test cases passed)
-  const coding = all(`SELECT s.id, 'coding' AS category, p.title AS title, s.percentage, s.passed, s.total, s.created_at AS date, s.problem_id
+  const coding = await all(`SELECT s.id, 'coding' AS category, p.title AS title, s.percentage, s.passed, s.total, s.created_at AS date, s.problem_id
                       FROM coding_submissions s JOIN coding_problems p ON p.id = s.problem_id
                       WHERE s.user_id = @u AND s.status != 'run'${sinceIso ? ' AND s.created_at >= @since' : ''} ORDER BY s.created_at DESC, s.id DESC`, { u: userId, since: sinceIso });
   return {
@@ -28,15 +28,15 @@ export function categoryHistory(userId, sinceIso = null) {
 }
 
 /** Coding category score = mean over attempted problems of the BEST percentage achieved (latest window of problems). */
-function codingScore(userId, window) {
-  const rows = all(`SELECT problem_id, MAX(percentage) AS best, MAX(created_at) AS last FROM coding_submissions
+async function codingScore(userId, window) {
+  const rows = await all(`SELECT problem_id, MAX(percentage) AS best, MAX(created_at) AS last FROM coding_submissions
                     WHERE user_id = ? AND status != 'run' GROUP BY problem_id ORDER BY last DESC`, [userId]);
   return { score: categoryScore(rows.map((r) => r.best), Math.max(window, 10)), problems: rows.length };
 }
 
-export function performanceSummary(userId) {
-  const cfg = scoringConfig();
-  const h = categoryHistory(userId);
+export async function performanceSummary(userId) {
+  const cfg = await scoringConfig();
+  const h = await categoryHistory(userId);
   const cats = {};
   for (const c of ['aptitude', 'technical', 'interview']) {
     const pcts = h[c].map((a) => a.percentage);
@@ -50,19 +50,19 @@ export function performanceSummary(userId) {
       average: pcts.length ? Math.round((pcts.reduce((a, b) => a + b, 0) / pcts.length) * 100) / 100 : null,
     };
   }
-  const cs = codingScore(userId, cfg.categoryWindow);
+  const cs = await codingScore(userId, cfg.categoryWindow);
   const cp = h.coding.map((s) => s.percentage);
   cats.coding = { score: cs.score, attempts: cp.length, problemsAttempted: cs.problems, latest: cp[0] ?? null, previous: cp[1] ?? null, change: improvement(cp[0], cp[1]), best: cp.length ? Math.max(...cp) : null, average: cp.length ? Math.round((cp.reduce((a, b) => a + b, 0) / cp.length) * 100) / 100 : null };
   for (const c of Object.keys(cats)) cats[c].classification = classify(cats[c].score);
 
   const overall = overallScore(Object.fromEntries(Object.entries(cats).map(([k, v]) => [k, v.score])), cfg.weights);
-  const resume = get('SELECT overall_score, created_at FROM resume_analyses WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1', [userId]);
+  const resume = await get('SELECT overall_score, created_at FROM resume_analyses WHERE user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1', [userId]);
   return { categories: cats, overall, weights: cfg.weights, resumeScore: resume ? { score: resume.overall_score, date: resume.created_at, classification: classify(resume.overall_score) } : null };
 }
 
 /** Topic-wise accuracy from every answered MCQ. */
-export function topicAccuracy(userId, { since = null } = {}) {
-  const rows = all(`SELECT q.category, q.section, q.topic, aa.is_correct, aa.time_spent_sec
+export async function topicAccuracy(userId, { since = null } = {}) {
+  const rows = await all(`SELECT q.category, q.section, q.topic, aa.is_correct, aa.time_spent_sec
                     FROM assessment_answers aa JOIN assessments a ON a.id = aa.assessment_id JOIN questions q ON q.id = aa.question_id
                     WHERE a.user_id = @u AND a.status = 'submitted'${since ? ' AND a.submitted_at >= @since' : ''}`, { u: userId, since });
   const map = new Map();
@@ -80,13 +80,13 @@ export function topicAccuracy(userId, { since = null } = {}) {
 }
 
 /** Weak = accuracy < 60% with ≥ 2 attempted; strong = ≥ 80% with ≥ 2 attempted. */
-export function strengthsAndWeaknesses(userId) {
-  const topics = topicAccuracy(userId);
+export async function strengthsAndWeaknesses(userId) {
+  const topics = await topicAccuracy(userId);
   const eligible = topics.filter((t) => t.attempted >= 2);
   const weak = eligible.filter((t) => t.accuracy < 60);
   const strong = eligible.filter((t) => t.accuracy >= 80).sort((a, b) => b.accuracy - a.accuracy);
   // coding topics
-  const codingTopics = all(`SELECT p.topic, MAX(s.percentage) AS best FROM coding_submissions s JOIN coding_problems p ON p.id = s.problem_id
+  const codingTopics = await all(`SELECT p.topic, MAX(s.percentage) AS best FROM coding_submissions s JOIN coding_problems p ON p.id = s.problem_id
                             WHERE s.user_id = ? AND s.status != 'run' GROUP BY p.id`, [userId]);
   const ct = new Map();
   for (const r of codingTopics) { const c = ct.get(r.topic) || { sum: 0, n: 0 }; c.sum += r.best; c.n++; ct.set(r.topic, c); }
@@ -98,10 +98,10 @@ export function strengthsAndWeaknesses(userId) {
   };
 }
 
-export function timeAnalysis(userId) {
-  const r = get(`SELECT AVG(time_taken_sec) AS avgTest, SUM(time_taken_sec) AS total, COUNT(*) AS n,
+export async function timeAnalysis(userId) {
+  const r = await get(`SELECT AVG(time_taken_sec) AS avgTest, SUM(time_taken_sec) AS total, COUNT(*) AS n,
                  SUM(correct + incorrect + unattempted) AS questions FROM assessments WHERE user_id = ? AND status = 'submitted'`, [userId]);
-  const perQ = get(`SELECT AVG(aa.time_spent_sec) AS avgQ, AVG(CASE WHEN aa.is_correct = 1 THEN aa.time_spent_sec END) AS avgCorrect,
+  const perQ = await get(`SELECT AVG(aa.time_spent_sec) AS avgQ, AVG(CASE WHEN aa.is_correct = 1 THEN aa.time_spent_sec END) AS avgCorrect,
                     AVG(CASE WHEN aa.is_correct = 0 THEN aa.time_spent_sec END) AS avgWrong
                     FROM assessment_answers aa JOIN assessments a ON a.id = aa.assessment_id WHERE a.user_id = ? AND aa.time_spent_sec IS NOT NULL`, [userId]);
   return {
@@ -114,9 +114,9 @@ export function timeAnalysis(userId) {
   };
 }
 
-export function trend(userId, days = 30) {
+export async function trend(userId, days = 30) {
   const since = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
-  const h = categoryHistory(userId, since);
+  const h = await categoryHistory(userId, since);
   const points = [];
   for (const [cat, rows] of Object.entries(h)) for (const r of rows) if (typeof r.percentage === 'number') points.push({ date: String(r.date).slice(0, 10), category: cat, percentage: r.percentage });
   const byDate = new Map();
@@ -133,30 +133,30 @@ export function trend(userId, days = 30) {
   });
 }
 
-export function periodReport(userId, period) {
+export async function periodReport(userId, period) {
   const days = period === 'monthly' ? 30 : period === 'weekly' ? 7 : 3650;
   const since = new Date(Date.now() - days * 86400000).toISOString().replace('T', ' ').slice(0, 19);
-  const h = categoryHistory(userId, since);
+  const h = await categoryHistory(userId, since);
   const summary = {};
   for (const [cat, rows] of Object.entries(h)) {
     const p = rows.map((r) => r.percentage).filter((x) => typeof x === 'number');
     summary[cat] = { attempts: p.length, average: p.length ? Math.round((p.reduce((a, b) => a + b, 0) / p.length) * 100) / 100 : null, best: p.length ? Math.max(...p) : null };
   }
-  const tasks = get(`SELECT COUNT(*) AS total, SUM(status = 'done') AS done FROM study_tasks WHERE user_id = ? AND date >= ?`, [userId, since.slice(0, 10)]);
-  const xp = get('SELECT COALESCE(SUM(xp),0) AS xp FROM activities WHERE user_id = ? AND created_at >= ?', [userId, since]);
-  return { period, since, summary, topics: topicAccuracy(userId, { since }), tasks: { total: tasks.total || 0, done: tasks.done || 0 }, xpEarned: xp.xp };
+  const tasks = await get(`SELECT COUNT(*) AS total, SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done FROM study_tasks WHERE user_id = ? AND date >= ?`, [userId, since.slice(0, 10)]);
+  const xp = await get('SELECT COALESCE(SUM(xp),0) AS xp FROM activities WHERE user_id = ? AND created_at >= ?', [userId, since]);
+  return { period, since, summary, topics: await topicAccuracy(userId, { since }), tasks: { total: tasks.total || 0, done: tasks.done || 0 }, xpEarned: xp.xp };
 }
 
-export function readiness(userId) {
-  const perf = performanceSummary(userId);
-  const sw = strengthsAndWeaknesses(userId);
-  const profile = get('SELECT target_role FROM profiles WHERE user_id = ?', [userId]);
+export async function readiness(userId) {
+  const perf = await performanceSummary(userId);
+  const sw = await strengthsAndWeaknesses(userId);
+  const profile = await get('SELECT target_role FROM profiles WHERE user_id = ?', [userId]);
   return { ...perf, weakTopics: sw.weak, strongTopics: sw.strong, targetRole: profile?.target_role || null };
 }
 
-export function recentAssessments(userId, limit = 10) {
-  return all(`SELECT id, category, title, percentage, marks_obtained, max_marks, correct, incorrect, unattempted, time_taken_sec, submitted_at
-              FROM assessments WHERE user_id = ? AND status = 'submitted' ORDER BY submitted_at DESC, id DESC LIMIT ?`, [userId, limit])
+export async function recentAssessments(userId, limit = 10) {
+  return (await all(`SELECT id, category, title, percentage, marks_obtained, max_marks, correct, incorrect, unattempted, time_taken_sec, submitted_at
+              FROM assessments WHERE user_id = ? AND status = 'submitted' ORDER BY submitted_at DESC, id DESC LIMIT ?`, [userId, limit]))
     .map((a) => ({ ...a, classification: classify(a.percentage) }));
 }
 

@@ -13,9 +13,9 @@ const r = Router();
 r.use(auth);
 
 let index = null, indexRows = null, indexBuiltAt = 0;
-function retrieval(query, k = 3) {
+async function retrieval(query, k = 3) {
   if (!index || Date.now() - indexBuiltAt > 10 * 60 * 1000) {
-    indexRows = all('SELECT id, section, topic, question, options, correct_index, explanation FROM questions WHERE is_active = 1 AND explanation IS NOT NULL');
+    indexRows = await all('SELECT id, section, topic, question, options, correct_index, explanation FROM questions WHERE is_active = 1 AND explanation IS NOT NULL');
     index = buildTfIdf(indexRows.map((q) => `${q.section} ${q.topic} ${q.question} ${q.explanation}`));
     indexBuiltAt = Date.now();
   }
@@ -28,20 +28,20 @@ function retrieval(query, k = 3) {
 
 r.get('/status', (req, res) => res.json({ llm: llmInfo('tutor') }));
 
-r.get('/sessions', (req, res) => {
-  res.json({ sessions: all(`SELECT s.id, s.title, s.created_at, (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS messages FROM chat_sessions s WHERE s.user_id = ? ORDER BY s.id DESC LIMIT 50`, [req.user.id]) });
-});
+r.get('/sessions', ah(async (req, res) => {
+  res.json({ sessions: await all(`SELECT s.id, s.title, s.created_at, (SELECT COUNT(*) FROM chat_messages m WHERE m.session_id = s.id) AS messages FROM chat_sessions s WHERE s.user_id = ? ORDER BY s.id DESC LIMIT 50`, [req.user.id]) });
+}));
 
-r.get('/sessions/:id', (req, res) => {
-  const s = get('SELECT * FROM chat_sessions WHERE id = ? AND user_id = ?', [Number(req.params.id), req.user.id]);
+r.get('/sessions/:id', ah(async (req, res) => {
+  const s = await get('SELECT * FROM chat_sessions WHERE id = ? AND user_id = ?', [Number(req.params.id), req.user.id]);
   if (!s) return res.status(404).json({ error: 'Chat not found' });
-  res.json({ session: s, messages: all('SELECT id, role, content, source, created_at FROM chat_messages WHERE session_id = ? ORDER BY id', [s.id]) });
-});
+  res.json({ session: s, messages: await all('SELECT id, role, content, source, created_at FROM chat_messages WHERE session_id = ? ORDER BY id', [s.id]) });
+}));
 
-r.delete('/sessions/:id', (req, res) => {
-  const x = run('DELETE FROM chat_sessions WHERE id = ? AND user_id = ?', [Number(req.params.id), req.user.id]);
+r.delete('/sessions/:id', ah(async (req, res) => {
+  const x = await run('DELETE FROM chat_sessions WHERE id = ? AND user_id = ?', [Number(req.params.id), req.user.id]);
   res.json({ deleted: !!x.changes });
-});
+}));
 
 const MODES = {
   explain: 'Explain the concept clearly with a simple example.',
@@ -54,17 +54,17 @@ const MODES = {
 r.post('/message', validate(z.object({ sessionId: z.number().int().optional().nullable(), message: z.string().trim().min(1).max(4000), mode: z.enum(Object.keys(MODES)).default('doubt') })), ah(async (req, res) => {
   let sid = req.body.sessionId;
   if (sid) {
-    if (!get('SELECT id FROM chat_sessions WHERE id = ? AND user_id = ?', [sid, req.user.id])) return res.status(404).json({ error: 'Chat not found' });
+    if (!await get('SELECT id FROM chat_sessions WHERE id = ? AND user_id = ?', [sid, req.user.id])) return res.status(404).json({ error: 'Chat not found' });
   } else {
-    sid = run('INSERT INTO chat_sessions (user_id, title) VALUES (?, ?)', [req.user.id, req.body.message.slice(0, 60)]).lastInsertRowid;
+    sid = (await run('INSERT INTO chat_sessions (user_id, title) VALUES (?, ?)', [req.user.id, req.body.message.slice(0, 60)])).lastInsertRowid;
   }
-  run("INSERT INTO chat_messages (session_id, role, content) VALUES (?, 'user', ?)", [sid, req.body.message]);
-  const refs = retrieval(req.body.message);
+  await run("INSERT INTO chat_messages (session_id, role, content) VALUES (?, 'user', ?)", [sid, req.body.message]);
+  const refs = await retrieval(req.body.message);
   let reply, source;
   if (llmAvailable('tutor')) {
-    const history = all('SELECT role, content FROM chat_messages WHERE session_id = ? ORDER BY id DESC LIMIT 12', [sid]).reverse();
-    const sw = strengthsAndWeaknesses(req.user.id);
-    const prof = get('SELECT target_role FROM profiles WHERE user_id = ?', [req.user.id]);
+    const history = (await all('SELECT role, content FROM chat_messages WHERE session_id = ? ORDER BY id DESC LIMIT 12', [sid])).reverse();
+    const sw = await strengthsAndWeaknesses(req.user.id);
+    const prof = await get('SELECT target_role FROM profiles WHERE user_id = ?', [req.user.id]);
     const sys = `You are PrepAI Tutor, a patient placement-preparation mentor for Indian engineering students (aptitude, CS fundamentals, coding, interviews). Be accurate; if unsure, say so. Use Markdown with short paragraphs, lists and code blocks where helpful. ${MODES[req.body.mode]}
 Student context: target role ${prof?.target_role || 'not set'}; weak topics: ${sw.weak.slice(0, 5).map((t) => `${t.topic} (${t.accuracy}%)`).join(', ') || 'none recorded'}.
 ${refs.length ? `Relevant items from the PrepAI question bank (use if helpful):\n${refs.map((x) => `- [${x.topic}] ${x.question} → ${x.answer}. ${x.explanation}`).join('\n')}` : ''}`;
@@ -88,7 +88,7 @@ ${refs.length ? `Relevant items from the PrepAI question bank (use if helpful):\
     reply = (source === 'error' ? `${reply}\n` : '') + lines.join('\n');
     source = source === 'error' ? 'error+retrieval' : 'retrieval';
   }
-  run("INSERT INTO chat_messages (session_id, role, content, source) VALUES (?, 'assistant', ?, ?)", [sid, reply, source]);
+  await run("INSERT INTO chat_messages (session_id, role, content, source) VALUES (?, 'assistant', ?, ?)", [sid, reply, source]);
   res.json({ sessionId: sid, reply, source, references: refs });
 }));
 

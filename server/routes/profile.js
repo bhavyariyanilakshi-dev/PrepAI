@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { get, run, all, json } from '../db.js';
-import { auth, validate } from '../middleware.js';
+import { auth, validate, ah } from '../middleware.js';
 import { ROLE_NAMES } from '../seed/roles.js';
 import { TECH_SKILLS, SOFT_SKILLS } from '../nlp.js';
 
@@ -30,17 +30,17 @@ const profileSchema = z.object({
 
 const LIST_FIELDS = ['technical_skills', 'programming_languages', 'soft_skills', 'career_interests'];
 
-export function loadProfile(userId) {
-  const u = get('SELECT id, name, email, role, xp, streak, created_at FROM users WHERE id = ?', [userId]);
-  const p = get('SELECT * FROM profiles WHERE user_id = ?', [userId]) || {};
+export async function loadProfile(userId) {
+  const u = await get('SELECT id, name, email, role, xp, streak, created_at FROM users WHERE id = ?', [userId]);
+  const p = await get('SELECT * FROM profiles WHERE user_id = ?', [userId]) || {};
   for (const f of LIST_FIELDS) p[f] = json.parse(p[f], []);
   const fields = ['college', 'degree', 'branch', 'graduation_year', 'cgpa', 'target_role'];
   const filled = fields.filter((f) => p[f] !== null && p[f] !== undefined && p[f] !== '').length + (p.technical_skills.length ? 1 : 0) + (p.programming_languages.length ? 1 : 0);
-  const hasResume = !!get('SELECT id FROM resumes WHERE user_id = ? LIMIT 1', [userId]);
+  const hasResume = !!await get('SELECT id FROM resumes WHERE user_id = ? LIMIT 1', [userId]);
   return { user: u, profile: p, completion: Math.round(((filled + (hasResume ? 1 : 0)) / (fields.length + 3)) * 100), hasResume };
 }
 
-r.get('/', (req, res) => res.json(loadProfile(req.user.id)));
+r.get('/', ah(async (req, res) => res.json(await loadProfile(req.user.id))));
 
 r.get('/options', (req, res) => res.json({
   roles: ROLE_NAMES,
@@ -50,22 +50,22 @@ r.get('/options', (req, res) => res.json({
   interests: ['Software Development', 'Web Development', 'Data Science', 'Machine Learning', 'Cloud', 'DevOps', 'Cybersecurity', 'Mobile Development', 'Testing / QA', 'Data Analytics', 'Business Analysis'],
 }));
 
-r.put('/', validate(profileSchema), (req, res) => {
+r.put('/', validate(profileSchema), ah(async (req, res) => {
   const b = req.body;
-  if (b.name) run('UPDATE users SET name = ? WHERE id = ?', [b.name, req.user.id]);
+  if (b.name) await run('UPDATE users SET name = ? WHERE id = ?', [b.name, req.user.id]);
   const cols = Object.keys(profileSchema.shape).filter((k) => k !== 'name' && b[k] !== undefined);
-  if (!get('SELECT user_id FROM profiles WHERE user_id = ?', [req.user.id])) run('INSERT INTO profiles (user_id) VALUES (?)', [req.user.id]);
+  if (!await get('SELECT user_id FROM profiles WHERE user_id = ?', [req.user.id])) await run('INSERT INTO profiles (user_id) VALUES (?)', [req.user.id]);
   if (cols.length) {
     const sets = cols.map((c) => `${c} = @${c}`).join(', ');
     const params = { uid: req.user.id };
     for (const c of cols) params[c] = LIST_FIELDS.includes(c) ? JSON.stringify([...new Set(b[c])]) : b[c];
-    run(`UPDATE profiles SET ${sets}, updated_at = datetime('now') WHERE user_id = @uid`, params);
+    await run(`UPDATE profiles SET ${sets}, updated_at = utc_now_text() WHERE user_id = @uid`, params);
   }
-  res.json(loadProfile(req.user.id));
-});
+  res.json(await loadProfile(req.user.id));
+}));
 
-r.get('/activity', (req, res) => {
-  res.json({ activities: all('SELECT type, description, xp, created_at FROM activities WHERE user_id = ? ORDER BY id DESC LIMIT 50', [req.user.id]) });
-});
+r.get('/activity', ah(async (req, res) => {
+  res.json({ activities: await all('SELECT type, description, xp, created_at FROM activities WHERE user_id = ? ORDER BY id DESC LIMIT 50', [req.user.id]) });
+}));
 
 export default r;

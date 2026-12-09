@@ -1,12 +1,15 @@
 // Code execution for the coding-practice module.
 //
 // EXECUTOR=judge0  -> sends code to a Judge0 instance (self-hosted via Docker or RapidAPI). Recommended for production.
-// EXECUTOR=docker  -> runs each submission in a throw-away Docker container: no network, memory/CPU/pids limits,
-//                     read-only root filesystem, non-root user. Code never runs in the API server process.
+// EXECUTOR=docker  -> runs each submission in its own throw-away Docker container (see runDocker): no network,
+//                     memory/CPU/pids limits, read-only root filesystem, all capabilities dropped, non-root user,
+//                     NO host directory mounted (code is streamed in over stdin into a tmpfs), container removed
+//                     afterwards. Code never runs on the host or in the API server process.
 // EXECUTOR=local   -> DEVELOPMENT ONLY. Runs in a separate child process in a temp folder with a time limit,
 //                     output cap and a stripped environment. This is NOT a security sandbox; it is refused when
 //                     NODE_ENV=production unless ALLOW_LOCAL_EXECUTOR=true.
 import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,9 +18,11 @@ export const LANGUAGES = {
   python: { label: 'Python 3', file: 'main.py', judge0: 71, image: 'python:3.12-slim', run: ['python3', 'main.py'], winRun: ['python', 'main.py'] },
   javascript: { label: 'JavaScript (Node.js)', file: 'main.js', judge0: 63, image: 'node:22-slim', run: ['node', '--max-old-space-size={MEM}', 'main.js'] },
   java: { label: 'Java', file: 'Main.java', judge0: 62, image: 'eclipse-temurin:21-jdk', compile: ['javac', 'Main.java'], run: ['java', '-Xmx{MEM}m', '-cp', '.', 'Main'] },
-  c: { label: 'C (GCC)', file: 'main.c', judge0: 50, image: 'gcc:14', compile: ['gcc', '-O2', '-o', 'main', 'main.c', '-lm'], run: ['./main'], winRun: ['main.exe'] },
-  cpp: { label: 'C++ (G++)', file: 'main.cpp', judge0: 54, image: 'gcc:14', compile: ['g++', '-O2', '-std=c++17', '-o', 'main', 'main.cpp'], run: ['./main'], winRun: ['main.exe'] },
+  c: { label: 'C (GCC)', file: 'main.c', judge0: 50, image: 'gcc:latest', imageEnv: 'DOCKER_GCC_IMAGE', compile: ['gcc', '-O2', '-o', 'main', 'main.c', '-lm'], run: ['./main'], winRun: ['main.exe'] },
+  cpp: { label: 'C++ (G++)', file: 'main.cpp', judge0: 54, image: 'gcc:latest', imageEnv: 'DOCKER_GCC_IMAGE', compile: ['g++', '-O2', '-std=c++17', '-o', 'main', 'main.cpp'], run: ['./main'], winRun: ['main.exe'] },
 };
+for (const L of Object.values(LANGUAGES)) L.imageEnv = L.imageEnv || `DOCKER_${L.file.split('.').pop().toUpperCase()}_IMAGE`;
+const imageFor = (lang) => process.env[LANGUAGES[lang].imageEnv] || LANGUAGES[lang].image;
 
 const MAX_OUTPUT = 64 * 1024;
 const MAX_CODE = 64 * 1024;
@@ -32,6 +37,11 @@ export function executorInfo() {
   if (mode === 'local') {
     info.available = Object.fromEntries(Object.keys(LANGUAGES).map((l) => [l, localToolAvailable(l)]));
     info.warning = 'Local development runner: code runs in a separate process with time and output limits but is NOT fully sandboxed. Use EXECUTOR=docker or EXECUTOR=judge0 for deployment.';
+  } else if (mode === 'docker') {
+    info.dockerRunning = dockerRunning();
+    info.available = Object.fromEntries(Object.keys(LANGUAGES).map((l) => [l, info.dockerRunning && dockerImagePresent(imageFor(l))]));
+    info.images = Object.fromEntries(Object.keys(LANGUAGES).map((l) => [l, imageFor(l)]));
+    if (!info.dockerRunning) info.warning = 'Docker is not running on the server — start Docker Desktop to enable code execution.';
   } else {
     info.available = Object.fromEntries(Object.keys(LANGUAGES).map((l) => [l, true]));
   }
@@ -56,7 +66,8 @@ export function normalizeOutput(s) {
 /**
  * Run `code` against a list of tests [{input, output}].
  * Returns { status, compileError?, results:[{passed, status, stdout, stderr, timeMs}] }
- * status: 'accepted' | 'partial' | 'wrong_answer' | 'compile_error' | 'runtime_error' | 'time_limit' | 'error'
+ * status: 'accepted' | 'partial' | 'wrong_answer' | 'compile_error' | 'runtime_error' | 'time_limit' | 'memory_limit' | 'error'
+ * ('error' = internal execution error: sandbox/compiler unavailable — never counted as a graded attempt)
  */
 export async function runTests({ language, code, tests, timeLimitMs = 2000, memoryLimitMb = 256 }) {
   if (!LANGUAGES[language]) throw Object.assign(new Error('Unsupported language'), { status: 400 });
@@ -67,7 +78,130 @@ export async function runTests({ language, code, tests, timeLimitMs = 2000, memo
   if (mode === 'local' && process.env.NODE_ENV === 'production' && process.env.ALLOW_LOCAL_EXECUTOR !== 'true') {
     throw Object.assign(new Error('Local code execution is disabled in production. Configure EXECUTOR=docker or EXECUTOR=judge0.'), { status: 503 });
   }
-  return runProcess({ language, code, tests, timeLimitMs, memoryLimitMb, docker: mode === 'docker' });
+  if (mode === 'docker') return runDocker({ language, code, tests, timeLimitMs, memoryLimitMb });
+  return runProcess({ language, code, tests, timeLimitMs, memoryLimitMb, docker: false });
+}
+
+// ------------------------------------------------------------------ Docker sandbox
+const SANDBOX_LABEL = 'prepai.sandbox=1';
+const MAX_SANDBOXES = Math.max(1, Number(process.env.DOCKER_MAX_CONCURRENT || 3));
+let activeSandboxes = 0;
+const sandboxQueue = [];
+const imageCache = new Map();
+
+function dockerRunning() {
+  const r = spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], { timeout: 8000, windowsHide: true });
+  return !r.error && r.status === 0;
+}
+function dockerImagePresent(image) {
+  const hit = imageCache.get(image);
+  if (hit && hit.ok) return true; // only cache positives, so a freshly pulled image is picked up
+  const r = spawnSync('docker', ['image', 'inspect', '--format', '{{.Id}}', image], { timeout: 8000, windowsHide: true });
+  const ok = !r.error && r.status === 0;
+  imageCache.set(image, { ok });
+  return ok;
+}
+
+/** Remove sandbox containers left behind by a crash or forced restart (called at server start). */
+export function cleanupStaleSandboxes() {
+  if (executorMode() !== 'docker') return 0;
+  const r = spawnSync('docker', ['ps', '-aq', '--filter', `label=${SANDBOX_LABEL}`], { timeout: 10000, windowsHide: true, encoding: 'utf8' });
+  const ids = r.status === 0 ? r.stdout.split(/\s+/).filter(Boolean) : [];
+  if (ids.length) spawnSync('docker', ['rm', '-f', ...ids], { timeout: 30000, windowsHide: true });
+  return ids.length;
+}
+
+async function acquireSandbox() {
+  if (activeSandboxes < MAX_SANDBOXES) { activeSandboxes++; return; }
+  await new Promise((resolve) => sandboxQueue.push(resolve));
+  activeSandboxes++;
+}
+function releaseSandbox() {
+  activeSandboxes--;
+  const next = sandboxQueue.shift();
+  if (next) next();
+}
+
+const SIGNALS = { 134: 'SIGABRT (aborted — e.g. failed assertion or uncaught C++ exception)', 136: 'SIGFPE (arithmetic error — e.g. division by zero)', 139: 'SIGSEGV (segmentation fault — invalid memory access, e.g. out-of-bounds index or null pointer)', 135: 'SIGBUS (bus error)' };
+const MARK = '__PREPAI_MS__=';
+const oomKills = (events) => Number((/oom_kill\s+(\d+)/.exec(events || '') || [])[1] || 0);
+
+/**
+ * One container per submission: started idle with every restriction applied, code streamed in over stdin,
+ * compiled once, then each test run via `docker exec` under coreutils `timeout -s KILL`. The container (and
+ * everything in its tmpfs) is force-removed in `finally`. Nothing from the host is mounted and no host
+ * environment variables are passed in.
+ */
+async function runDocker({ language, code, tests, timeLimitMs, memoryLimitMb }) {
+  const L = LANGUAGES[language];
+  const image = imageFor(language);
+  if (!dockerRunning()) return { status: 'error', compileError: 'Docker is not running on the server. Start Docker Desktop and try again.', results: [] };
+  if (!dockerImagePresent(image)) return { status: 'error', compileError: `The Docker image "${image}" needed for ${L.label} is not installed on the server. An administrator can install it with: docker pull ${image}`, results: [] };
+
+  await acquireSandbox();
+  const name = `prepai-sbx-${randomUUID().slice(0, 12)}`;
+  // Compilers (esp. g++ with <bits/stdc++.h>) need more headroom than the program's own limit; Java's JVM too.
+  const containerMem = Math.max(memoryLimitMb, 512) + (language === 'java' ? 256 : 0);
+  const sub = (arr) => arr.map((a) => a.replace('{MEM}', String(memoryLimitMb)));
+  const dx = (args, opts = {}) => exec('docker', args, { timeoutMs: 30000, ...opts });
+  try {
+    const start = await dx(['run', '-d', '--name', name, '--label', SANDBOX_LABEL,
+      '--network', 'none', '--memory', `${containerMem}m`, '--memory-swap', `${containerMem}m`, '--cpus', '1', '--pids-limit', '64',
+      '--read-only', '--tmpfs', '/sandbox:rw,exec,nosuid,nodev,size=64m,mode=1777', '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777',
+      '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', '65534:65534', '--ulimit', 'nofile=64:64', '--ulimit', 'fsize=33554432',
+      '--workdir', '/sandbox', '--env', 'HOME=/sandbox', '--entrypoint', 'sleep', image, '300']);
+    if (start.code !== 0) return { status: 'error', compileError: `Could not start the execution sandbox: ${start.stderr.trim().slice(0, 300)}`, results: [] };
+
+    const put = await dx(['exec', '-i', name, 'sh', '-c', `cat > /sandbox/${L.file}`], { input: code });
+    if (put.code !== 0) return { status: 'error', compileError: `Could not copy code into the sandbox: ${put.stderr.trim().slice(0, 300)}`, results: [] };
+
+    if (L.compile) {
+      const c = await dx(['exec', name, 'timeout', '-s', 'KILL', '30', ...sub(L.compile)], { timeoutMs: 45000 });
+      if (c.code === 124 || c.timedOut || (c.code === 137 && c.timeMs >= 29000)) return summarize([], 'Compilation timed out (30 s limit).');
+      if (c.code !== 0) return summarize([], (c.stderr || c.stdout || `Compilation failed (exit code ${c.code})`).slice(0, 4000));
+    }
+
+    // The program's memory limit: Java via -Xmx; native/interpreted programs via RLIMIT_AS on top of the cgroup cap.
+    // (the JVM and V8 reserve large virtual address ranges up front, so they rely on their own heap flags + the cgroup)
+    const asLimitKb = language === 'java' || language === 'javascript' ? 'unlimited' : String((memoryLimitMb + 64) * 1024);
+    const limitSec = (timeLimitMs / 1000).toFixed(2);
+    const runLine = sub(L.run).map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(' ');
+    const script = `ulimit -v ${asLimitKb}; s=$(date +%s%N); timeout -s KILL ${limitSec} ${runLine}; rc=$?; e=$(date +%s%N); echo "${MARK}$(( (e - s) / 1000000 ))" >&2; exit $rc`;
+
+    const results = [];
+    for (const t of tests) {
+      const before = (await dx(['exec', name, 'cat', '/sys/fs/cgroup/memory.events'])).stdout;
+      const r = await dx(['exec', '-i', name, 'sh', '-c', script], { input: t.input ?? '', timeoutMs: timeLimitMs + 10000 });
+      let stderr = r.stderr;
+      let timeMs = r.timeMs;
+      const m = stderr.lastIndexOf(MARK);
+      if (m >= 0) { timeMs = Number(stderr.slice(m + MARK.length).trim()) || timeMs; stderr = stderr.slice(0, m).replace(/\n$/, ''); }
+      // drop sandbox plumbing noise ("timeout: the monitored command dumped core", "sh: 1: Aborted") — keep the program's own stderr
+      stderr = stderr.split('\n').filter((l) => !/^timeout: /.test(l) && !/^(\/bin\/)?sh: (line )?\d+: /.test(l) && !/^(Killed|Aborted|Segmentation fault|Floating point exception)( \(core dumped\))?$/.test(l.trim())).join('\n').trim();
+
+      let status, passed = false;
+      if (r.truncated) { status = 'runtime_error'; stderr = `Output limit exceeded (more than ${MAX_OUTPUT / 1024} KB written to stdout).\n${stderr}`; }
+      else if (r.code === 124 || r.timedOut) status = 'time_limit';
+      else if (r.code === 137) {
+        // `timeout -s KILL` exits 137 (not 124) when it fires, so distinguish via the cgroup OOM counter and elapsed time.
+        const after = (await dx(['exec', name, 'cat', '/sys/fs/cgroup/memory.events'])).stdout;
+        if (oomKills(after) > oomKills(before)) status = 'memory_limit';
+        else if (timeMs >= timeLimitMs * 0.95) { status = 'time_limit'; stderr = stderr.replace(/^Killed\s*$/m, '').trim(); }
+        else status = 'runtime_error';
+        if (status === 'runtime_error') stderr = `${stderr}\nProcess was killed (SIGKILL).`.trim();
+      } else if (r.code !== 0) {
+        if (/std::bad_alloc|MemoryError|OutOfMemoryError|Cannot allocate memory|heap out of memory/i.test(stderr)) status = 'memory_limit';
+        else { status = 'runtime_error'; if (SIGNALS[r.code]) stderr = `${stderr}\nTerminated by ${SIGNALS[r.code]}.`.trim(); else if (!stderr.trim()) stderr = `Program exited with non-zero exit code ${r.code}.`; }
+      } else if (normalizeOutput(r.stdout) === normalizeOutput(t.output)) { status = 'passed'; passed = true; }
+      else status = 'wrong_answer';
+      if (status === 'memory_limit') stderr = `${stderr}\nMemory limit exceeded (${memoryLimitMb} MB).`.trim();
+      results.push({ passed, status, stdout: r.stdout.slice(0, 2000), stderr: stderr.slice(0, 2000), timeMs });
+    }
+    return summarize(results);
+  } finally {
+    await exec('docker', ['rm', '-f', name], { timeoutMs: 30000 });
+    releaseSandbox();
+  }
 }
 
 function summarize(results, compileError) {
@@ -76,6 +210,7 @@ function summarize(results, compileError) {
   let status;
   if (passed === results.length) status = 'accepted';
   else if (results.some((r) => r.status === 'time_limit')) status = passed ? 'partial' : 'time_limit';
+  else if (results.some((r) => r.status === 'memory_limit')) status = passed ? 'partial' : 'memory_limit';
   else if (results.some((r) => r.status === 'runtime_error')) status = passed ? 'partial' : 'runtime_error';
   else status = passed ? 'partial' : 'wrong_answer';
   return { status, results };

@@ -30,8 +30,8 @@ function shuffle(arr) {
 }
 
 /** Content-based selection: prefer questions the student has not seen, then those they got wrong, then random. */
-function pickQuestions(userId, where, params, count) {
-  const rows = all(`SELECT q.id, (SELECT COUNT(*) FROM assessment_answers aa JOIN assessments a ON a.id = aa.assessment_id WHERE a.user_id = @uid AND aa.question_id = q.id) AS seen,
+async function pickQuestions(userId, where, params, count) {
+  const rows = await all(`SELECT q.id, (SELECT COUNT(*) FROM assessment_answers aa JOIN assessments a ON a.id = aa.assessment_id WHERE a.user_id = @uid AND aa.question_id = q.id) AS seen,
                            (SELECT COUNT(*) FROM assessment_answers aa JOIN assessments a ON a.id = aa.assessment_id WHERE a.user_id = @uid AND aa.question_id = q.id AND aa.is_correct = 0) AS wrong
                     FROM questions q WHERE q.is_active = 1 AND ${where}`, { ...params, uid: userId });
   const groups = [shuffle(rows.filter((x) => x.seen === 0)), shuffle(rows.filter((x) => x.seen > 0 && x.wrong > 0)), shuffle(rows.filter((x) => x.seen > 0 && x.wrong === 0))];
@@ -40,8 +40,8 @@ function pickQuestions(userId, where, params, count) {
 
 const publicQuestion = (q) => ({ id: q.id, category: q.category, section: q.section, topic: q.topic, difficulty: q.difficulty, question: q.question, options: json.parse(q.options, []), company: q.company, year: q.year, isPreviousYear: !!q.is_previous_year });
 
-r.get('/catalog', (req, res) => {
-  const rows = all('SELECT category, section, topic, difficulty, COUNT(*) AS n FROM questions WHERE is_active = 1 GROUP BY category, section, topic, difficulty ORDER BY category, section, topic');
+r.get('/catalog', ah(async (req, res) => {
+  const rows = await all('SELECT category, section, topic, difficulty, COUNT(*) AS n FROM questions WHERE is_active = 1 GROUP BY category, section, topic, difficulty ORDER BY category, section, topic');
   const catalog = {};
   for (const x of rows) {
     catalog[x.category] = catalog[x.category] || {};
@@ -50,10 +50,10 @@ r.get('/catalog', (req, res) => {
     const t = (sec.topics[x.topic] = sec.topics[x.topic] || { total: 0, easy: 0, medium: 0, hard: 0 });
     t.total += x.n; t[x.difficulty] += x.n;
   }
-  const companies = all("SELECT company, COUNT(*) AS n, SUM(is_previous_year) AS py FROM questions WHERE is_active = 1 AND company IS NOT NULL AND company != '' GROUP BY company ORDER BY company");
-  const previousYear = get('SELECT COUNT(*) AS n FROM questions WHERE is_active = 1 AND is_previous_year = 1').n;
+  const companies = await all("SELECT company, COUNT(*) AS n, SUM(is_previous_year) AS py FROM questions WHERE is_active = 1 AND company IS NOT NULL AND company != '' GROUP BY company ORDER BY company");
+  const previousYear = (await get('SELECT COUNT(*) AS n FROM questions WHERE is_active = 1 AND is_previous_year = 1')).n;
   res.json({ catalog, companyPatterns: Object.keys(COMPANY_PATTERNS), taggedCompanies: companies, previousYearCount: previousYear, aiGeneration: llmAvailable() });
-});
+}));
 
 const startSchema = z.object({
   category: z.enum(['aptitude', 'technical', 'company', 'revision']),
@@ -69,50 +69,51 @@ const startSchema = z.object({
   questionIds: z.array(z.number().int()).max(50).optional(),
 });
 
-function createAssessment(userId, { category, title, ids, timed, minutesPerQuestion, negativeMarking, config }) {
-  const cfg = scoringConfig();
+async function createAssessment(userId, { category, title, ids, timed, minutesPerQuestion, negativeMarking, config }) {
+  const cfg = await scoringConfig();
   const limit = timed ? Math.round(ids.length * (minutesPerQuestion || 1.2) * 60) : null;
-  const x = run(`INSERT INTO assessments (user_id, category, title, config, question_ids, time_limit_sec, negative_marking, marks_per_question)
+  const x = await run(`INSERT INTO assessments (user_id, category, title, config, question_ids, time_limit_sec, negative_marking, marks_per_question)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [userId, category, title, JSON.stringify(config), JSON.stringify(ids), limit, negativeMarking, cfg.marksPerQuestion || 1]);
   return x.lastInsertRowid;
 }
 
-function assessmentPayload(id) {
-  const a = get('SELECT * FROM assessments WHERE id = ?', [id]);
+async function assessmentPayload(id) {
+  const a = await get('SELECT * FROM assessments WHERE id = ?', [id]);
   const ids = json.parse(a.question_ids, []);
-  const qs = ids.length ? all(`SELECT * FROM questions WHERE id IN (${ids.map(() => '?').join(',')})`, ids) : [];
+  const qs = ids.length ? await all(`SELECT * FROM questions WHERE id IN (${ids.map(() => '?').join(',')})`, ids) : [];
   const byId = new Map(qs.map((q) => [q.id, q]));
   return { id: a.id, title: a.title, category: a.category, status: a.status, timeLimitSec: a.time_limit_sec, negativeMarking: a.negative_marking, startedAt: a.started_at, questions: ids.map((i) => byId.get(i)).filter(Boolean).map(publicQuestion) };
 }
 
-r.post('/start', validate(startSchema), (req, res) => {
+r.post('/start', validate(startSchema), ah(async (req, res) => {
   const b = req.body;
   const uid = req.user.id;
   let ids = [], title, category = b.category;
   if (b.questionIds?.length) {
-    ids = all(`SELECT id FROM questions WHERE is_active = 1 AND id IN (${b.questionIds.map(() => '?').join(',')})`, b.questionIds).map((x) => x.id);
+    ids = (await all(`SELECT id FROM questions WHERE is_active = 1 AND id IN (${b.questionIds.map(() => '?').join(',')})`, b.questionIds)).map((x) => x.id);
     title = 'Custom practice set';
-    const cats = new Set(all(`SELECT DISTINCT category FROM questions WHERE id IN (${ids.map(() => '?').join(',') || 'NULL'})`, ids).map((x) => x.category));
+    const cats = new Set((await all(`SELECT DISTINCT category FROM questions WHERE id IN (${ids.map(() => '?').join(',') || 'NULL'})`, ids)).map((x) => x.category));
     category = cats.size === 1 ? [...cats][0] : 'revision';
   } else if (b.category === 'revision') {
     // weak topics + previously wrong + bookmarked
-    const sw = strengthsAndWeaknesses(uid);
-    const wrong = all(`SELECT DISTINCT aa.question_id AS id FROM assessment_answers aa JOIN assessments a ON a.id = aa.assessment_id WHERE a.user_id = ? AND aa.is_correct = 0`, [uid]).map((x) => x.id);
-    const marked = all('SELECT question_id AS id FROM bookmarks WHERE user_id = ?', [uid]).map((x) => x.id);
-    const weakIds = sw.weak.flatMap((t) => pickQuestions(uid, 'q.category = @c AND q.section = @s AND q.topic = @t', { c: t.category, s: t.section, t: t.topic }, 3));
+    const sw = await strengthsAndWeaknesses(uid);
+    const wrong = (await all(`SELECT DISTINCT aa.question_id AS id FROM assessment_answers aa JOIN assessments a ON a.id = aa.assessment_id WHERE a.user_id = ? AND aa.is_correct = 0`, [uid])).map((x) => x.id);
+    const marked = (await all('SELECT question_id AS id FROM bookmarks WHERE user_id = ?', [uid])).map((x) => x.id);
+    const weakIds = [];
+    for (const t of sw.weak) weakIds.push(...await pickQuestions(uid, 'q.category = @c AND q.section = @s AND q.topic = @t', { c: t.category, s: t.section, t: t.topic }, 3));
     ids = [...new Set(shuffle([...wrong, ...marked]).concat(weakIds))].slice(0, b.count);
     if (ids.length < 3) return res.status(400).json({ error: 'Not enough data for a personalised revision test yet. Complete a few assessments first (or bookmark questions).' });
     title = 'Personalised revision test';
   } else if (b.category === 'company') {
     if (!b.company) return res.status(400).json({ error: 'company is required' });
-    const tagged = pickQuestions(uid, 'q.company = @co' + (b.previousYearOnly ? ' AND q.is_previous_year = 1' : ''), { co: b.company }, b.count);
+    const tagged = await pickQuestions(uid, 'q.company = @co' + (b.previousYearOnly ? ' AND q.is_previous_year = 1' : ''), { co: b.company }, b.count);
     if (tagged.length >= Math.min(b.count, 5)) {
       ids = tagged;
       title = `${b.company} — ${b.previousYearOnly ? 'previous-year' : 'company-tagged'} questions`;
     } else {
       const pattern = COMPANY_PATTERNS[b.company];
       if (!pattern) return res.status(400).json({ error: `No questions tagged for ${b.company} yet` });
-      for (const [sec, frac] of Object.entries(pattern.sections)) ids.push(...pickQuestions(uid, "q.category = 'aptitude' AND q.section = @s", { s: sec }, Math.max(1, Math.round(b.count * frac))));
+      for (const [sec, frac] of Object.entries(pattern.sections)) ids.push(...await pickQuestions(uid, "q.category = 'aptitude' AND q.section = @s", { s: sec }, Math.max(1, Math.round(b.count * frac))));
       ids = ids.slice(0, b.count);
       title = `${b.company} pattern mock (PrepAI bank)`;
       b.minutesPerQuestion = b.minutesPerQuestion || pattern.minutesPerQuestion;
@@ -124,85 +125,86 @@ r.post('/start', validate(startSchema), (req, res) => {
     if (b.topic) { conds.push('q.topic = @top'); p.top = b.topic; }
     if (b.difficulty !== 'mixed') { conds.push('q.difficulty = @d'); p.d = b.difficulty; }
     if (b.previousYearOnly) conds.push('q.is_previous_year = 1');
-    ids = pickQuestions(uid, conds.join(' AND '), p, b.count);
+    ids = await pickQuestions(uid, conds.join(' AND '), p, b.count);
     title = `${b.category === 'aptitude' ? 'Aptitude' : 'Technical'}: ${b.topic || b.section || 'Mixed'}${b.difficulty !== 'mixed' ? ` (${b.difficulty})` : ''}`;
   }
   if (!ids.length) return res.status(404).json({ error: 'No questions match these filters yet. Try another topic or difficulty.' });
-  const id = createAssessment(uid, { category, title, ids, timed: b.timed, minutesPerQuestion: b.minutesPerQuestion, negativeMarking: b.negativeMarking, config: b });
-  res.status(201).json(assessmentPayload(id));
-});
+  const id = await createAssessment(uid, { category, title, ids, timed: b.timed, minutesPerQuestion: b.minutesPerQuestion, negativeMarking: b.negativeMarking, config: b });
+  res.status(201).json(await assessmentPayload(id));
+}));
 
-r.get('/history', (req, res) => {
+r.get('/history', ah(async (req, res) => {
   const cat = req.query.category;
-  const rows = all(`SELECT id, category, title, status, percentage, marks_obtained, max_marks, correct, incorrect, unattempted, time_taken_sec, started_at, submitted_at
+  const rows = await all(`SELECT id, category, title, status, percentage, marks_obtained, max_marks, correct, incorrect, unattempted, time_taken_sec, started_at, submitted_at
                     FROM assessments WHERE user_id = ?${cat ? ' AND category = ?' : ''} ORDER BY id DESC LIMIT 100`, cat ? [req.user.id, cat] : [req.user.id]);
   res.json({ attempts: rows.map((a) => ({ ...a, classification: a.status === 'submitted' ? classify(a.percentage) : null })) });
-});
+}));
 
-r.get('/bookmarks', (req, res) => {
-  const rows = all(`SELECT q.*, b.created_at AS bookmarked_at FROM bookmarks b JOIN questions q ON q.id = b.question_id WHERE b.user_id = ? ORDER BY b.created_at DESC`, [req.user.id]);
+r.get('/bookmarks', ah(async (req, res) => {
+  const rows = await all(`SELECT q.*, b.created_at AS bookmarked_at FROM bookmarks b JOIN questions q ON q.id = b.question_id WHERE b.user_id = ? ORDER BY b.created_at DESC`, [req.user.id]);
   res.json({ bookmarks: rows.map((q) => ({ ...publicQuestion(q), bookmarkedAt: q.bookmarked_at, correctIndex: q.correct_index, explanation: q.explanation })) });
-});
+}));
 
-r.post('/bookmarks/:qid', (req, res) => {
+r.post('/bookmarks/:qid', ah(async (req, res) => {
   const qid = Number(req.params.qid);
-  if (!get('SELECT id FROM questions WHERE id = ?', [qid])) return res.status(404).json({ error: 'Question not found' });
-  const exists = get('SELECT 1 AS x FROM bookmarks WHERE user_id = ? AND question_id = ?', [req.user.id, qid]);
-  if (exists) run('DELETE FROM bookmarks WHERE user_id = ? AND question_id = ?', [req.user.id, qid]);
-  else run('INSERT INTO bookmarks (user_id, question_id) VALUES (?, ?)', [req.user.id, qid]);
+  if (!await get('SELECT id FROM questions WHERE id = ?', [qid])) return res.status(404).json({ error: 'Question not found' });
+  const exists = await get('SELECT 1 AS x FROM bookmarks WHERE user_id = ? AND question_id = ?', [req.user.id, qid]);
+  if (exists) await run('DELETE FROM bookmarks WHERE user_id = ? AND question_id = ?', [req.user.id, qid]);
+  else await run('INSERT INTO bookmarks (user_id, question_id) VALUES (?, ?)', [req.user.id, qid]);
   res.json({ bookmarked: !exists });
-});
+}));
 
 // Explanation library: questions the student has already attempted (keeps unseen questions fresh for tests).
-r.get('/library', (req, res) => {
+r.get('/library', ah(async (req, res) => {
   const search = String(req.query.search || '').trim().toLowerCase();
   const section = req.query.section;
-  const rows = all(`SELECT DISTINCT q.* FROM questions q JOIN assessment_answers aa ON aa.question_id = q.id JOIN assessments a ON a.id = aa.assessment_id
+  const rows = await all(`SELECT DISTINCT q.* FROM questions q JOIN assessment_answers aa ON aa.question_id = q.id JOIN assessments a ON a.id = aa.assessment_id
                     WHERE a.user_id = @u AND a.status = 'submitted'${section ? ' AND q.section = @s' : ''}${search ? ' AND (LOWER(q.question) LIKE @q OR LOWER(q.topic) LIKE @q)' : ''} ORDER BY q.section, q.topic LIMIT 200`,
   { u: req.user.id, s: section, q: `%${search}%` });
   res.json({ questions: rows.map((q) => ({ ...publicQuestion(q), correctIndex: q.correct_index, explanation: q.explanation })) });
-});
+}));
 
-r.get('/:id', (req, res) => {
-  const a = get('SELECT id, user_id, status FROM assessments WHERE id = ?', [Number(req.params.id)]);
+r.get('/:id', ah(async (req, res) => {
+  const a = await get('SELECT id, user_id, status FROM assessments WHERE id = ?', [Number(req.params.id)]);
   if (!a || a.user_id !== req.user.id) return res.status(404).json({ error: 'Assessment not found' });
-  if (a.status === 'submitted') return res.json({ ...assessmentPayload(a.id), result: resultPayload(a.id, req.user.id) });
-  res.json(assessmentPayload(a.id));
-});
+  if (a.status === 'submitted') return res.json({ ...await assessmentPayload(a.id), result: await resultPayload(a.id, req.user.id) });
+  res.json(await assessmentPayload(a.id));
+}));
 
 const submitSchema = z.object({
   answers: z.array(z.object({ questionId: z.number().int(), selected: z.number().int().min(0).max(9).nullable(), timeSpentSec: z.number().int().min(0).max(36000).optional() })).max(60),
 });
 
-r.post('/:id/submit', validate(submitSchema), (req, res) => {
-  const a = get('SELECT * FROM assessments WHERE id = ?', [Number(req.params.id)]);
+r.post('/:id/submit', validate(submitSchema), ah(async (req, res) => {
+  const a = await get('SELECT * FROM assessments WHERE id = ?', [Number(req.params.id)]);
   if (!a || a.user_id !== req.user.id) return res.status(404).json({ error: 'Assessment not found' });
-  if (a.status === 'submitted') return res.json({ alreadySubmitted: true, result: resultPayload(a.id, req.user.id) }); // idempotent
+  if (a.status === 'submitted') return res.json({ alreadySubmitted: true, result: await resultPayload(a.id, req.user.id) }); // idempotent
   const ids = json.parse(a.question_ids, []);
-  const qs = all(`SELECT id, correct_index, topic FROM questions WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
+  const qs = await all(`SELECT id, correct_index, topic FROM questions WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
   const correctById = new Map(qs.map((q) => [q.id, q]));
   const given = new Map(req.body.answers.map((x) => [x.questionId, x]));
   const scored = scoreMcq(ids.map((qid) => ({ selected: given.get(qid)?.selected ?? null, correct: correctById.get(qid)?.correct_index })), { marksPerQuestion: a.marks_per_question, negativeMarking: a.negative_marking });
   const elapsed = Math.max(1, Math.round((Date.now() - Date.parse(`${a.started_at.replace(' ', 'T')}Z`)) / 1000));
   const timeTaken = a.time_limit_sec ? Math.min(elapsed, a.time_limit_sec) : elapsed;
-  transaction(() => {
-    ids.forEach((qid, i) => {
-      run('INSERT OR REPLACE INTO assessment_answers (assessment_id, question_id, selected_index, is_correct, marks, time_spent_sec) VALUES (?, ?, ?, ?, ?, ?)',
+  await transaction(async () => {
+    for (const [i, qid] of ids.entries()) {
+      await run(`INSERT INTO assessment_answers (assessment_id, question_id, selected_index, is_correct, marks, time_spent_sec) VALUES (?, ?, ?, ?, ?, ?)
+                 ON CONFLICT (assessment_id, question_id) DO UPDATE SET selected_index = excluded.selected_index, is_correct = excluded.is_correct, marks = excluded.marks, time_spent_sec = excluded.time_spent_sec`,
         [a.id, qid, given.get(qid)?.selected ?? null, scored.perQuestion[i].isCorrect === null ? null : scored.perQuestion[i].isCorrect ? 1 : 0, scored.perQuestion[i].marks, given.get(qid)?.timeSpentSec ?? null]);
-    });
-    run(`UPDATE assessments SET status = 'submitted', submitted_at = datetime('now'), marks_obtained = ?, max_marks = ?, percentage = ?, correct = ?, incorrect = ?, unattempted = ?, time_taken_sec = ?, evaluation = ? WHERE id = ? AND status = 'in_progress'`,
+    }
+    await run(`UPDATE assessments SET status = 'submitted', submitted_at = utc_now_text(), marks_obtained = ?, max_marks = ?, percentage = ?, correct = ?, incorrect = ?, unattempted = ?, time_taken_sec = ?, evaluation = ? WHERE id = ? AND status = 'in_progress'`,
       [scored.marksObtained, scored.maxMarks, scored.percentage, scored.correct, scored.incorrect, scored.unattempted, timeTaken, JSON.stringify({ accuracy: scored.accuracy, classification: classify(scored.percentage) }), a.id]);
   });
   const xp = 10 + Math.round(scored.percentage / 10);
-  const badges = recordActivity(req.user.id, 'assessment', `${a.title}: ${scored.percentage}%`, xp, a.id);
-  autoCompleteTasks(req.user.id, { category: a.category, topics: [...new Set(qs.map((q) => q.topic)), ...new Set(all(`SELECT DISTINCT section FROM questions WHERE id IN (${ids.map(() => '?').join(',')})`, ids).map((x) => x.section))] });
-  res.json({ result: resultPayload(a.id, req.user.id), xpEarned: xp, badges });
-});
+  const badges = await recordActivity(req.user.id, 'assessment', `${a.title}: ${scored.percentage}%`, xp, a.id);
+  await autoCompleteTasks(req.user.id, { category: a.category, topics: [...new Set(qs.map((q) => q.topic)), ...new Set((await all(`SELECT DISTINCT section FROM questions WHERE id IN (${ids.map(() => '?').join(',')})`, ids)).map((x) => x.section))] });
+  res.json({ result: await resultPayload(a.id, req.user.id), xpEarned: xp, badges });
+}));
 
-function resultPayload(id, userId) {
-  const a = get('SELECT * FROM assessments WHERE id = ?', [id]);
+async function resultPayload(id, userId) {
+  const a = await get('SELECT * FROM assessments WHERE id = ?', [id]);
   const ids = json.parse(a.question_ids, []);
-  const rows = all(`SELECT q.*, aa.selected_index, aa.is_correct, aa.marks, aa.time_spent_sec,
+  const rows = await all(`SELECT q.*, aa.selected_index, aa.is_correct, aa.marks, aa.time_spent_sec,
                     (SELECT 1 FROM bookmarks b WHERE b.user_id = @u AND b.question_id = q.id) AS bookmarked
                     FROM questions q LEFT JOIN assessment_answers aa ON aa.question_id = q.id AND aa.assessment_id = @a WHERE q.id IN (${ids.join(',') || 'NULL'})`, { u: userId, a: id });
   const byId = new Map(rows.map((r) => [r.id, r]));
@@ -219,7 +221,7 @@ function resultPayload(id, userId) {
     }
   }
   const pct = (m) => ({ ...m, percentage: m.total ? Math.round((m.correct / m.total) * 10000) / 100 : 0 });
-  const prev = get(`SELECT percentage FROM assessments WHERE user_id = ? AND category = ? AND status = 'submitted' AND id < ? ORDER BY id DESC LIMIT 1`, [userId, a.category, id]);
+  const prev = await get(`SELECT percentage FROM assessments WHERE user_id = ? AND category = ? AND status = 'submitted' AND id < ? ORDER BY id DESC LIMIT 1`, [userId, a.category, id]);
   return {
     id: a.id, title: a.title, category: a.category, submittedAt: a.submitted_at,
     marksObtained: a.marks_obtained, maxMarks: a.max_marks, percentage: a.percentage, classification: classify(a.percentage),
@@ -245,10 +247,16 @@ r.post('/generate', validate(genSchema), ah(async (req, res) => {
   ], aiQ, { temperature: 0.5, maxTokens: 2500 });
   const valid = out.questions.filter((q) => new Set(q.options.map((o) => o.trim().toLowerCase())).size === 4);
   if (!valid.length) return res.status(502).json({ error: 'The AI returned questions that failed validation. Please try again.' });
-  const ids = transaction(() => valid.map((q) => run(`INSERT INTO questions (category, section, topic, difficulty, question, options, correct_index, explanation, source, created_by)
-       VALUES ('technical', ?, ?, ?, ?, ?, ?, ?, 'ai', ?)`, [b.section, (q.topic || b.topic || b.section).slice(0, 80), b.difficulty, q.question, JSON.stringify(q.options), q.correctIndex, q.explanation, req.user.id]).lastInsertRowid));
-  const id = createAssessment(req.user.id, { category: 'technical', title: `AI-generated: ${b.topic || b.section} (${b.difficulty})`, ids, timed: true, minutesPerQuestion: 1.5, negativeMarking: 0, config: { ...b, ai: true } });
-  res.status(201).json(assessmentPayload(id));
+  const ids = await transaction(async () => {
+    const out = [];
+    for (const q of valid) {
+      out.push((await run(`INSERT INTO questions (category, section, topic, difficulty, question, options, correct_index, explanation, source, created_by)
+       VALUES ('technical', ?, ?, ?, ?, ?, ?, ?, 'ai', ?)`, [b.section, (q.topic || b.topic || b.section).slice(0, 80), b.difficulty, q.question, JSON.stringify(q.options), q.correctIndex, q.explanation, req.user.id])).lastInsertRowid);
+    }
+    return out;
+  });
+  const id = await createAssessment(req.user.id, { category: 'technical', title: `AI-generated: ${b.topic || b.section} (${b.difficulty})`, ids, timed: true, minutesPerQuestion: 1.5, negativeMarking: 0, config: { ...b, ai: true } });
+  res.status(201).json(await assessmentPayload(id));
 }));
 
 export default r;

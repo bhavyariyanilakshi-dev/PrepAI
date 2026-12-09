@@ -1,15 +1,38 @@
-// End-to-end API workflow test against an in-memory database (no external services required).
+// End-to-end API workflow test against PostgreSQL.
+//
+// Isolation: every run creates its OWN schema (prepai_test_<random>) inside the configured database, points the
+// connection's search_path at it, and removes only that schema afterwards. The application's real tables (schema
+// "public") are never read or written by the tests.
+// Connection: TEST_DATABASE_URL if set, otherwise DATABASE_URL from .env (only that one value is read from .env, so
+// LLM keys etc. are not picked up by the tests).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDatabase, get, json } from '../db.js';
+import { randomBytes } from 'node:crypto';
+import dotenv from 'dotenv';
+import pg from 'pg';
+import { openDatabase, closeDatabase, get, run, transaction, json } from '../db.js';
 import { seedDatabase } from '../seed/index.js';
 import { createApp } from '../app.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let server, base, token, adminToken, otherToken;
+const envFile = path.join(__dirname, '..', '..', '.env');
+const DB_URL = process.env.TEST_DATABASE_URL || (fs.existsSync(envFile) ? dotenv.parse(fs.readFileSync(envFile)).DATABASE_URL : undefined);
+const TEST_SCHEMA = `prepai_test_${randomBytes(5).toString('hex')}`;
+
+async function adminQuery(sql) {
+  const c = new pg.Client({ connectionString: DB_URL });
+  await c.connect();
+  try { await c.query(sql); } finally { await c.end(); }
+}
+async function correctKey(questions) {
+  const m = new Map();
+  for (const q of questions) m.set(q.id, (await get('SELECT correct_index FROM questions WHERE id = ?', [q.id])).correct_index);
+  return m;
+}
 
 async function api(method, url, body, tok = token, raw = false) {
   const headers = {};
@@ -25,13 +48,26 @@ async function api(method, url, body, tok = token, raw = false) {
 
 before(async () => {
   delete process.env.LLM_BASE_URL; delete process.env.LLM_MODEL;
-  process.env.EXECUTOR = 'local';
-  await openDatabase(':memory:');
-  seedDatabase({ log: () => {} });
+  // Use the Docker sandbox when Docker is running (the real execution path); fall back to the local dev runner otherwise.
+  // TEST_EXECUTOR overrides both.
+  const { spawnSync } = await import('node:child_process');
+  const docker = spawnSync('docker', ['version', '--format', '{{.Server.Version}}'], { timeout: 8000, windowsHide: true });
+  process.env.EXECUTOR = process.env.TEST_EXECUTOR || (!docker.error && docker.status === 0 ? 'docker' : 'local');
+  if (!DB_URL) throw new Error('Set DATABASE_URL in .env (or TEST_DATABASE_URL) to run the API tests');
+  await adminQuery(`CREATE SCHEMA ${TEST_SCHEMA}`);
+  process.env.DATABASE_URL = DB_URL;
+  const origLog = console.log; console.log = () => {}; // silence "[db] applied migration"
+  try { await openDatabase({ schema: TEST_SCHEMA }); } finally { console.log = origLog; }
+  await seedDatabase({ log: () => {} });
   server = createApp().listen(0);
   base = `http://127.0.0.1:${server.address().port}/api`;
 });
-after(() => server.close());
+after(async () => {
+  server?.close();
+  await closeDatabase();
+  // remove ONLY the throw-away schema this run created (name is generated above, never user input)
+  if (/^prepai_test_[0-9a-f]{10}$/.test(TEST_SCHEMA)) await adminQuery(`DROP SCHEMA IF EXISTS ${TEST_SCHEMA} CASCADE`);
+});
 
 test('auth: validation, register, login, me, wrong password', async () => {
   assert.equal((await api('POST', '/auth/register', { name: 'A', email: 'bad', password: 'x' }, null)).status, 400);
@@ -79,8 +115,9 @@ test('aptitude assessment: start, submit with mix of answers, percentage + idemp
   assert.equal(s.data.questions.length, 8);
   assert.equal(s.data.questions[0].correctIndex, undefined); // answers not leaked
   aptId = s.data.id;
+  const key = await correctKey(s.data.questions);
   const answers = s.data.questions.map((q, i) => {
-    const correct = get('SELECT correct_index FROM questions WHERE id = ?', [q.id]).correct_index;
+    const correct = key.get(q.id);
     if (i < 5) return { questionId: q.id, selected: correct, timeSpentSec: 30 };
     if (i < 7) return { questionId: q.id, selected: (correct + 1) % q.options.length, timeSpentSec: 40 };
     return { questionId: q.id, selected: null };
@@ -99,11 +136,13 @@ test('aptitude assessment: start, submit with mix of answers, percentage + idemp
 
 test('technical assessment with negative marking: 100% and 0% cases', async () => {
   const s = await api('POST', '/assessments/start', { category: 'technical', section: 'Operating Systems', count: 4, negativeMarking: 0.25 });
-  const ans = (good) => s.data.questions.map((q) => { const c = get('SELECT correct_index FROM questions WHERE id = ?', [q.id]).correct_index; return { questionId: q.id, selected: good ? c : (c + 1) % 4 }; });
+  const key = await correctKey(s.data.questions);
+  const ans = (good) => s.data.questions.map((q) => { const c = key.get(q.id); return { questionId: q.id, selected: good ? c : (c + 1) % 4 }; });
   const r = await api('POST', `/assessments/${s.data.id}/submit`, { answers: ans(true) });
   assert.equal(r.data.result.percentage, 100);
   const s2 = await api('POST', '/assessments/start', { category: 'technical', section: 'Operating Systems', count: 4, negativeMarking: 0.25 });
-  const ans2 = s2.data.questions.map((q) => { const c = get('SELECT correct_index FROM questions WHERE id = ?', [q.id]).correct_index; return { questionId: q.id, selected: (c + 1) % 4 }; });
+  const key2 = await correctKey(s2.data.questions);
+  const ans2 = s2.data.questions.map((q) => { const c = key2.get(q.id); return { questionId: q.id, selected: (c + 1) % 4 }; });
   const r2 = await api('POST', `/assessments/${s2.data.id}/submit`, { answers: ans2 });
   assert.equal(r2.data.result.percentage, 0);
   assert.equal(r2.data.result.marksObtained, -1);
@@ -323,7 +362,7 @@ test('admin: authorization, stats, question CRUD, CSV import, scoring weights', 
   assert.equal(cat.data.previousYearCount, 2);
   const del = await api('DELETE', `/admin/questions/${c.data.id}`, undefined, adminToken);
   assert.equal(del.data.deleted, true);
-  const used = get('SELECT question_id FROM assessment_answers LIMIT 1').question_id;
+  const used = (await get('SELECT question_id FROM assessment_answers LIMIT 1')).question_id;
   assert.equal((await api('DELETE', `/admin/questions/${used}`, undefined, adminToken)).data.deactivated, true);
   assert.equal((await api('PUT', '/admin/settings/scoring', { weights: { aptitude: 50, technical: 50, coding: 0, interview: 10 }, categoryWindow: 5 }, adminToken)).status, 400);
   assert.equal((await api('PUT', '/admin/settings/scoring', { weights: { aptitude: 40, technical: 30, coding: 20, interview: 10 }, categoryWindow: 5 }, adminToken)).status, 200);
@@ -333,13 +372,19 @@ test('admin: authorization, stats, question CRUD, CSV import, scoring weights', 
   assert.equal((await api('GET', '/auth/me', undefined, otherToken)).status, 401);
 });
 
-test('data persists to a database file and survives reopen', async () => {
-  const file = path.join(__dirname, 'tmp-persist.sqlite');
-  fs.rmSync(file, { force: true });
-  const db = await import('../db.js');
-  await db.openDatabase(file);
-  db.run("INSERT INTO settings (key, value) VALUES ('probe', '\"ok\"')");
-  await db.openDatabase(file);
-  assert.equal(json.parse(db.get("SELECT value FROM settings WHERE key = 'probe'").value), 'ok');
-  fs.rmSync(file, { force: true });
+test('data persists in PostgreSQL across reconnects; migrations are idempotent; transactions roll back', async () => {
+  await run("INSERT INTO settings (key, value) VALUES ('probe', '\"ok\"')");
+  const users = (await get('SELECT COUNT(*) AS c FROM users')).c;
+  await openDatabase({ schema: TEST_SCHEMA }); // new pool; migrations already applied → no-op
+  assert.equal(json.parse((await get("SELECT value FROM settings WHERE key = 'probe'")).value), 'ok');
+  assert.equal((await get('SELECT COUNT(*) AS c FROM users')).c, users);
+  assert.equal((await get('SELECT MAX(version) AS v FROM schema_migrations')).v >= 1, true);
+  await assert.rejects(transaction(async () => {
+    await run("INSERT INTO settings (key, value) VALUES ('rolled_back', '1')");
+    throw new Error('abort');
+  }));
+  assert.equal(await get("SELECT value FROM settings WHERE key = 'rolled_back'"), null);
+  // placeholders inside string literals are left alone; named params reuse one slot
+  assert.equal((await get("SELECT 'a?b@c' AS s, ? AS n", [7])).s, 'a?b@c');
+  assert.equal((await get('SELECT @x::int + @x::int AS n', { x: 2 })).n, 4);
 });
