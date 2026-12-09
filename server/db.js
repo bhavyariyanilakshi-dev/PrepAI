@@ -406,6 +406,23 @@ const migrations = [
     value TEXT NOT NULL
   );
   `,
+  // 2: per-user UI preferences (theme). Additive: existing rows keep NULL = "not chosen yet" (client default applies).
+  `
+  ALTER TABLE profiles ADD COLUMN IF NOT EXISTS theme TEXT CHECK (theme IN ('dark', 'light'));
+  `,
+  // 3: worked explanation of a coding problem's sample cases. Additive and nullable: existing problems are untouched.
+  `
+  ALTER TABLE coding_problems ADD COLUMN IF NOT EXISTS sample_explanation TEXT;
+  `,
+  // 4: resume file metadata (original stored privately on disk). Additive and nullable: resumes uploaded before
+  // this migration keep their extracted text and simply have no stored original.
+  `
+  ALTER TABLE resumes ADD COLUMN IF NOT EXISTS mime_type TEXT;
+  ALTER TABLE resumes ADD COLUMN IF NOT EXISTS file_kind TEXT;
+  ALTER TABLE resumes ADD COLUMN IF NOT EXISTS storage_key TEXT;
+  ALTER TABLE resumes ADD COLUMN IF NOT EXISTS sha256 TEXT;
+  ALTER TABLE resumes ADD COLUMN IF NOT EXISTS page_count INTEGER;
+  `,
 ];
 
 async function migrate() {

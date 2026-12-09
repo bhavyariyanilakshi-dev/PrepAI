@@ -192,9 +192,60 @@ export function resumeTemplateQuestions(parsed, role, count) {
       key_points: [{ point: `Correct explanation of a ${s} concept`, k: [s.toLowerCase(), 'concept', 'feature', 'works'] }, { point: 'Practical usage in a project', k: ['project', 'used', 'implemented', 'built'] }, { point: 'Justification / trade-offs', k: ['because', 'advantage', 'trade-off', 'instead', 'better'] }],
       sample_answer: `Pick one core ${s} concept, explain how it works in simple terms, show exactly where you applied it, and compare it with an alternative.` });
   }
-  return qs.slice(0, count);
+  for (const e of (parsed?.experience || []).slice(0, 2)) {
+    const what = String(e.title || e.line || '').slice(0, 90);
+    if (!what) continue;
+    const intern = /\bintern(ship)?\b/i.test(what);
+    qs.push({ question: `Your resume lists "${what}". What did you work on there${intern ? ' as an intern' : ''}, and what is one thing you would do differently now?`, question_type: 'resume',
+      key_points: [{ point: 'What you worked on', k: ['worked', 'built', 'developed', 'responsible', 'task', 'module'] }, { point: 'Tools and technologies used', k: ['using', 'with', 'technology', 'stack', 'tool'] }, { point: 'Reflection / improvement', k: ['differently', 'improve', 'learned', 'better', 'next time'] }],
+      sample_answer: 'Summarise the team and your responsibilities, give one concrete deliverable with the technologies used, and end with an honest reflection on what you would improve.' });
+  }
+  // interleave project, skill and experience questions so a short interview still covers the whole resume
+  const byType = [qs.filter((q) => q.question_type === 'project'), qs.filter((q) => q.question_type === 'resume')];
+  const mixed = [];
+  while (byType.some((g) => g.length)) for (const g of byType) if (g.length) mixed.push(g.shift());
+  return mixed.slice(0, count);
 }
 
 function keywordize(point) {
   return [...new Set(tokenize(point))].slice(0, 6);
+}
+
+/**
+ * Rule-based follow-up question, asked right after an answer (no AI involved).
+ * - An answer that missed reference key points gets one probe on the first missed point.
+ * - A behavioural / project / resume answer with no concrete example gets a STAR-style probe.
+ * Returns null when no follow-up is warranted (strong answer, empty answer, or already a follow-up).
+ */
+export function ruleBasedFollowUp({ question, questionType, answer, evaluation, keyPoints = [] }) {
+  if (questionType === 'follow_up') return null;
+  const text = String(answer || '').trim();
+  const wc = text.split(/\s+/).filter(Boolean).length;
+  if (wc < 5 || !evaluation) return null; // nothing to build on: the feedback already asks for a complete answer
+  const missedNames = new Set(evaluation.missing || []);
+  const missed = keyPoints.filter((k) => missedNames.has(k.point));
+  if (evaluation.percentage < 75 && missed.length) {
+    const kp = missed[0];
+    return {
+      question: `Following up on your answer: you did not cover "${kp.point}". Can you explain that part, ideally with an example?`,
+      question_type: 'follow_up',
+      key_points: [kp, { point: 'Concrete example or justification', k: ['example', 'for instance', 'such as', 'because', 'in my project', 'when i'] }],
+      sample_answer: `Address "${kp.point}" directly, explain why it matters for the original question ("${question.slice(0, 120)}"), and back it with a concrete example.`,
+    };
+  }
+  const lower = text.toLowerCase();
+  const hasExample = /for example|for instance|e\.g\.|such as|in my (project|internship|team|college)|when i |\d/.test(lower);
+  if (['behavioral', 'situational', 'project', 'resume', 'hr'].includes(questionType) && !hasExample && evaluation.percentage < 85) {
+    return {
+      question: 'Can you give one specific example from your own experience — the situation, what you did, and the result?',
+      question_type: 'follow_up',
+      key_points: [
+        { point: 'Specific situation or task', k: ['when', 'situation', 'project', 'task', 'during', 'internship'] },
+        { point: 'Your own actions', k: [' i ', 'i did', 'i decided', 'i built', 'i led', 'my role'] },
+        { point: 'Result or learning', k: ['result', 'outcome', 'learned', 'improved', 'reduced', 'increased', '%'] },
+      ],
+      sample_answer: 'Use the STAR format: briefly set the Situation and Task, spend most of the answer on the Actions you personally took, and finish with a measurable Result or a clear learning.',
+    };
+  }
+  return null;
 }

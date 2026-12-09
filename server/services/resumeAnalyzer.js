@@ -1,4 +1,4 @@
-// Resume analysis: text extraction (pdf-parse) -> NLP parsing (nlp.js) -> rule-based scoring and
+// Resume analysis: text extraction (pdf.js for PDF, mammoth for DOCX) -> NLP parsing (nlp.js) -> rule-based scoring and
 // TF-IDF job-description matching. Optional LLM pass adds tailored suggestions when configured.
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -43,6 +43,36 @@ export async function extractPdfText(buffer) {
   const text = lines.join('\n').replace(/\u0000/g, '').replace(/[ \t]{2,}/g, ' ').trim();
   if (text.length < 50) throw Object.assign(new Error('Could not extract text from this PDF. If it is a scanned image, export it as a text-based PDF.'), { status: 422 });
   return text;
+}
+
+/** Extract text from a .docx (Office Open XML) file. Legacy binary .doc files are not supported. */
+export async function extractDocxText(buffer) {
+  // a .docx is a ZIP container: must start with the local-file-header signature PK\x03\x04
+  if (!buffer || buffer.length < 4 || buffer[0] !== 0x50 || buffer[1] !== 0x4b || buffer[2] !== 0x03 || buffer[3] !== 0x04) {
+    throw Object.assign(new Error('The file is not a valid DOCX document.'), { status: 400 });
+  }
+  const mammoth = (await import('mammoth')).default;
+  let value;
+  try {
+    ({ value } = await mammoth.extractRawText({ buffer }));
+  } catch (e) {
+    throw Object.assign(new Error(`Could not read this DOCX file (${String(e.message).slice(0, 120)}).`), { status: 422 });
+  }
+  const text = String(value || '').replace(/\u0000/g, '').replace(/\r/g, '').replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  if (text.length < 50) throw Object.assign(new Error('Could not extract enough text from this DOCX file. Check that the resume text is not inside images.'), { status: 422 });
+  return text.slice(0, 100000);
+}
+
+export const RESUME_TYPES = {
+  pdf: { mime: 'application/pdf', ext: '.pdf', extract: extractPdfText },
+  docx: { mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', ext: '.docx', extract: extractDocxText },
+};
+/** Decide the document kind from the file name and declared MIME type; null when unsupported. */
+export function resumeKind(filename, mimetype) {
+  const name = String(filename || '').toLowerCase();
+  if (name.endsWith('.pdf') && ['application/pdf', 'application/x-pdf', 'application/octet-stream'].includes(mimetype)) return 'pdf';
+  if (name.endsWith('.docx') && [RESUME_TYPES.docx.mime, 'application/zip', 'application/octet-stream'].includes(mimetype)) return 'docx';
+  return null;
 }
 
 export function roleSkillMatch(skills, role) {
@@ -129,6 +159,8 @@ export function analyzeResumeText(text, { targetRole, jdText } = {}) {
     overall, classification: classify(overall), breakdown,
     extracted: {
       contact: parsed.contact, education: parsed.education, projects: parsed.projects, experience: parsed.experience,
+      // internships are the experience entries the resume itself labels as internships (nothing is inferred)
+      internships: parsed.experience.filter((e) => /\bintern(ship)?\b/i.test(JSON.stringify(e))),
       certifications: parsed.certifications, technicalSkills: parsed.technicalSkills, softSkills: parsed.softSkills, sectionsFound: parsed.sectionsFound,
     },
     stats: st, completenessItems, roleMatch, jdMatch, suggestions,

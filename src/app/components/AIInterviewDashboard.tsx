@@ -50,20 +50,26 @@ export function AIInterviewDashboard() {
             <label className="block"><span className="text-sm text-gray-300">Target job role</span>
               <select className={selectCls} value={form.targetRole} onChange={(e) => setForm({ ...form, targetRole: e.target.value })}>{config.roles.map((r: string) => <option key={r}>{r}</option>)}</select></label>
             <label className="block"><span className="text-sm text-gray-300">Question category</span>
-              <select className={selectCls} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>{config.categories.map((c: string) => <option key={c} value={c}>{CATEGORY_LABELS[c] || c}</option>)}</select></label>
+              <select className={selectCls} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>{config.categories.map((c: string) => <option key={c} value={c} disabled={!config.latestResume && ['resume', 'project'].includes(c)}>{CATEGORY_LABELS[c] || c}{!config.latestResume && ['resume', 'project'].includes(c) ? ' (needs a resume)' : ''}</option>)}</select></label>
             <label className="block"><span className="text-sm text-gray-300">Interview type (evaluation rubric)</span>
               <select className={selectCls} value={form.interviewType} onChange={(e) => setForm({ ...form, interviewType: e.target.value })}><option value="technical">Technical</option><option value="hr">HR / behavioural</option></select></label>
             <label className="block"><span className="text-sm text-gray-300">Difficulty</span>
               <select className={selectCls} value={form.difficulty} onChange={(e) => setForm({ ...form, difficulty: e.target.value })}><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select></label>
             <label className="block"><span className="text-sm text-gray-300">Duration</span>
               <select className={selectCls} value={form.durationMin} onChange={(e) => setForm({ ...form, durationMin: Number(e.target.value) })}>{[9, 15, 21, 30, 45].map((m) => <option key={m} value={m}>{m} minutes (~{Math.max(3, Math.min(12, Math.round(m / 3)))} questions)</option>)}</select></label>
-            <label className="flex items-center gap-2 text-sm mt-6"><input type="checkbox" checked={form.useResume} onChange={(e) => setForm({ ...form, useResume: e.target.checked })} disabled={!config.latestResume} /> Use my latest resume {config.latestResume ? `(v${config.latestResume.version})` : '(none uploaded)'}</label>
+            <label className="flex items-center gap-2 text-sm mt-6"><input type="checkbox" checked={form.useResume && !!config.latestResume} onChange={(e) => setForm({ ...form, useResume: e.target.checked })} disabled={!config.latestResume} /> Ask about my resume {config.latestResume ? `(v${config.latestResume.version} · ${config.latestResume.filename})` : '(none uploaded)'}</label>
           </div>
+          {!config.latestResume && (
+            <div className="mt-4 p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-sm text-amber-200 flex flex-wrap items-center gap-2">
+              <span>Upload your resume to be interviewed on your own projects, skills and internships. Until then, questions come from the general bank, and the Resume and Project categories are unavailable.</span>
+              <Link to="/resume-analyzer" className="underline font-medium">Upload resume →</Link>
+            </div>
+          )}
           <div className="mt-4 p-3 rounded-xl bg-white/5 border border-white/10 text-xs text-gray-300 flex gap-2">
             <Info className="w-4 h-4 shrink-0 text-purple-300" />
             <span>{config.llm.configured
               ? `Questions are tailored and answers evaluated by the configured AI model (${config.llm.model}) against a structured rubric.`
-              : 'No AI model is configured on the server, so questions come from the PrepAI bank and answers are scored by the rule-based evaluator (key-point coverage, relevance, structure, clarity). Every score shows its evidence.'}</span>
+              : 'No AI model is configured on the server. Questions come from the PrepAI bank and from templates filled with details parsed from your resume; follow-up questions and scores come from the rule-based evaluator (key-point coverage, relevance, structure, clarity). Every score shows its evidence.'}</span>
           </div>
           {err && <div className="mt-4"><ErrorBox error={err} /></div>}
           <button onClick={start} disabled={busy || !form.targetRole} className={`${btnPrimary} mt-6`}>{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />} Start interview</button>
@@ -81,7 +87,7 @@ export function AIInterviewDashboard() {
         <Card>
           <h3 className="text-lg font-semibold mb-4">Score trend</h3>
           {chart.length > 1 ? (
-            <ResponsiveContainer width="100%" height={220}><LineChart data={chart}><CartesianGrid strokeDasharray="3 3" stroke="#374151" /><XAxis dataKey="n" stroke="#9CA3AF" /><YAxis domain={[0, 100]} stroke="#9CA3AF" /><Tooltip contentStyle={chartTooltip} /><Line dataKey="score" stroke="#A78BFA" strokeWidth={3} /></LineChart></ResponsiveContainer>
+            <ResponsiveContainer width="100%" height={220}><LineChart data={chart}><CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" /><XAxis dataKey="n" stroke="var(--chart-axis)" /><YAxis domain={[0, 100]} stroke="var(--chart-axis)" /><Tooltip contentStyle={chartTooltip} /><Line dataKey="score" stroke="#A78BFA" strokeWidth={3} /></LineChart></ResponsiveContainer>
           ) : <p className="text-sm text-gray-400">Complete at least two interviews to see your trend.</p>}
         </Card>
         <Card className="lg:col-span-2">

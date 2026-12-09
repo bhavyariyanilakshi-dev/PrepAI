@@ -7,6 +7,7 @@ import {
 import { useAuth } from '../lib/auth';
 import { api, setToken } from '../lib/api';
 import { fmtDate } from './kit';
+import { ThemeToggle } from '../lib/theme';
 
 const navItems = [
   { icon: LayoutDashboard, label: 'Dashboard', path: '/dashboard' },
@@ -92,6 +93,7 @@ export function Navigation() {
                 </div>
               )}
             </div>
+            <ThemeToggle />
             <Link to="/profile" className={`p-2 rounded-lg transition-all ${isActive('/profile') ? 'bg-white/15' : 'hover:bg-white/10'}`} aria-label="Profile" title={user?.name}><User className="w-5 h-5" /></Link>
             <button onClick={doLogout} className="p-2 rounded-lg hover:bg-white/10 transition-all" aria-label="Log out" title="Log out"><LogOut className="w-5 h-5" /></button>
             <button onClick={() => setOpen(!open)} className="lg:hidden p-2 rounded-lg hover:bg-white/10" aria-label="Menu" aria-expanded={open}>{open ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}</button>

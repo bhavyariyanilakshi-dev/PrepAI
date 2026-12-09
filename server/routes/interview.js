@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { z } from 'zod';
 import { all, get, run, transaction, json } from '../db.js';
 import { auth, validate, ah } from '../middleware.js';
-import { evaluateAnswer, generateQuestions, resumeTemplateQuestions } from '../services/interviewEngine.js';
+import { evaluateAnswer, generateQuestions, resumeTemplateQuestions, ruleBasedFollowUp } from '../services/interviewEngine.js';
 import { llmAvailable, llmInfo } from '../services/llm.js';
 import { rubricFor, classify } from '../scoring.js';
 import { ROLE_NAMES } from '../seed/roles.js';
@@ -22,6 +22,8 @@ r.get('/config', ah(async (req, res) => {
   const profile = await get('SELECT target_role FROM profiles WHERE user_id = ?', [req.user.id]);
   res.json({ roles: ROLE_NAMES, categories: CATEGORIES, llm: llmInfo(), latestResume: resume, targetRole: profile?.target_role || null });
 }));
+
+const MAX_FOLLOW_UPS = 2;
 
 const startSchema = z.object({
   targetRole: z.string().trim().min(2).max(80),
@@ -66,6 +68,9 @@ r.post('/start', validate(startSchema), ah(async (req, res) => {
     }
   }
   if (wantsResume && questions.length < n) questions.push(...resumeTemplateQuestions(parsed, b.targetRole, n - questions.length));
+  // mixed / role interviews: about a third of the questions come from the candidate's own resume when one is available
+  if (!questions.length && parsed && ['mixed', 'role'].includes(b.category)) questions.push(...resumeTemplateQuestions(parsed, b.targetRole, Math.max(1, Math.round(n / 3))));
+  if (b.useResume && !resumeRow) notes.push('No resume uploaded yet, so no resume-based questions were included. Upload one in the Resume Analyzer to be asked about your own projects and experience.');
   if (questions.length < n) {
     let cats;
     if (b.category === 'mixed' || b.category === 'role') cats = b.interviewType === 'hr' ? hrCats : [...techCats, 'behavioral'];
@@ -91,7 +96,7 @@ r.post('/start', validate(startSchema), ah(async (req, res) => {
     }
     return x.lastInsertRowid;
   });
-  res.status(201).json({ ...await state(id, uid), notes });
+  res.status(201).json({ ...await state(id, uid), notes, resumeUsed: !!parsed && questions.some((q) => ['resume', 'project'].includes(q.question_type)) });
 }));
 
 function turnView(t, reveal) {
@@ -162,8 +167,21 @@ r.post('/:id/answer', validate(z.object({ idx: z.number().int().min(0), answer: 
   try {
     const ev = await evaluateAnswer({ question: turn.question, answer: req.body.answer, keyPoints: json.parse(turn.key_points, []), sampleAnswer: turn.sample_answer, interviewType: iv.interview_type, role: iv.target_role, difficulty: iv.difficulty });
     const feedback = { explanation: ev.explanation, did_well: ev.did_well, missing: ev.missing, improvements: ev.improvements, better_answer: ev.better_answer, evidence: ev.evidence };
-    await run("UPDATE interview_turns SET answer = ?, answer_mode = ?, scores = ?, percentage = ?, feedback = ?, evaluator = ?, answered_at = utc_now_text() WHERE id = ?",
-      [req.body.answer, req.body.mode, JSON.stringify(ev.scores), ev.percentage, JSON.stringify(feedback), ev.evaluator, turn.id]);
+    await transaction(async () => {
+      await run("UPDATE interview_turns SET answer = ?, answer_mode = ?, scores = ?, percentage = ?, feedback = ?, evaluator = ?, answered_at = utc_now_text() WHERE id = ?",
+        [req.body.answer, req.body.mode, JSON.stringify(ev.scores), ev.percentage, JSON.stringify(feedback), ev.evaluator, turn.id]);
+      // rule-based follow-up (at most MAX_FOLLOW_UPS per interview), inserted as the very next question
+      const used = (await get("SELECT COUNT(*) AS c FROM interview_turns WHERE interview_id = ? AND question_type = 'follow_up'", [iv.id])).c;
+      const fu = used < MAX_FOLLOW_UPS ? ruleBasedFollowUp({ question: turn.question, questionType: turn.question_type, answer: req.body.answer, evaluation: ev, keyPoints: json.parse(turn.key_points, []) }) : null;
+      if (fu) {
+        // shift later questions down by one in two steps so UNIQUE(interview_id, idx) is never violated mid-update
+        await run('UPDATE interview_turns SET idx = -idx - 2 WHERE interview_id = ? AND idx > ?', [iv.id, turn.idx]);
+        await run('UPDATE interview_turns SET idx = -idx - 1 WHERE interview_id = ? AND idx < 0', [iv.id]);
+        await run('INSERT INTO interview_turns (interview_id, idx, question, question_type, key_points, sample_answer) VALUES (?, ?, ?, ?, ?, ?)',
+          [iv.id, turn.idx + 1, fu.question, fu.question_type, JSON.stringify(fu.key_points), fu.sample_answer]);
+        await run('UPDATE interviews SET num_questions = num_questions + 1 WHERE id = ?', [iv.id]);
+      }
+    });
   } catch (e) {
     await run('UPDATE interview_turns SET answered_at = NULL WHERE id = ?', [turn.id]);
     throw e;

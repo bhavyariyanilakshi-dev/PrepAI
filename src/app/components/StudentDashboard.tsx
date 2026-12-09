@@ -86,9 +86,9 @@ export function StudentDashboard() {
           {d.trend.length ? (
             <ResponsiveContainer width="100%" height={260}>
               <LineChart data={d.trend}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#374151" />
-                <XAxis dataKey="date" stroke="#9CA3AF" tickFormatter={(v) => v.slice(5)} fontSize={12} />
-                <YAxis stroke="#9CA3AF" domain={[0, 100]} unit="%" fontSize={12} />
+                <CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" />
+                <XAxis dataKey="date" stroke="var(--chart-axis)" tickFormatter={(v) => v.slice(5)} fontSize={12} />
+                <YAxis stroke="var(--chart-axis)" domain={[0, 100]} unit="%" fontSize={12} />
                 <Tooltip contentStyle={chartTooltip} formatter={(v: any) => `${v}%`} />
                 <Legend />
                 <Line type="monotone" dataKey="aptitude" stroke="#A78BFA" strokeWidth={2.5} connectNulls dot={{ r: 3 }} />

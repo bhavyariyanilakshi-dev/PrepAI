@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import { Play, Sparkles, Building2, RotateCcw, Bookmark, Search, Loader2 } from 'lucide-react';
+import { Play, Sparkles, Building2, RotateCcw, Bookmark, Loader2 } from 'lucide-react';
 import { Shell } from './Navigation';
 import { Card, PageHeader, Loading, ErrorBox, Empty, Pct, ClassBadge, TabBar, useApi, btnPrimary, btnGhost, selectCls, input, fmtDate, fmtDuration, Badge } from './kit';
 import { api } from '../lib/api';
 
-type Tab = 'practice' | 'company' | 'revision' | 'history' | 'bookmarks' | 'library';
+type Tab = 'practice' | 'company' | 'revision' | 'history' | 'bookmarks';
 
 export function AssessmentsHub() {
   const [params] = useSearchParams();
@@ -43,7 +43,7 @@ export function AssessmentsHub() {
       <PageHeader title="Assessments" subtitle="Aptitude and technical MCQ tests with percentage scores, explanations and history" />
       <TabBar<Tab> value={tab} onChange={(t) => { setTab(t); setErr(null); }} tabs={[
         { key: 'practice', label: 'Topic practice' }, { key: 'company', label: 'Company practice' }, { key: 'revision', label: 'Revision & AI tests' },
-        { key: 'history', label: 'History' }, { key: 'bookmarks', label: 'Bookmarks' }, { key: 'library', label: 'Explanation library' },
+        { key: 'history', label: 'History' }, { key: 'bookmarks', label: 'Bookmarks' }
       ]} />
       {err && <div className="mb-4"><ErrorBox error={err} /></div>}
 
@@ -157,7 +157,6 @@ export function AssessmentsHub() {
 
       {tab === 'history' && <History />}
       {tab === 'bookmarks' && <Bookmarks onPractice={(ids) => start({ category: 'revision', questionIds: ids, timed: false, count: ids.length })} />}
-      {tab === 'library' && <Library sections={[...Object.keys(cat.catalog.aptitude || {}), ...Object.keys(cat.catalog.technical || {})]} />}
     </Shell>
   );
 }
@@ -208,25 +207,6 @@ function Bookmarks({ onPractice }: { onPractice: (ids: number[]) => void }) {
         {data.bookmarks.length >= 3 && <button className={btnPrimary} onClick={() => onPractice(data.bookmarks.map((b: any) => b.id))}>Practise these</button>}
       </div>
       {!data.bookmarks.length ? <Empty title="No bookmarks yet" text="Bookmark difficult questions from your test reviews to revise them later." /> : data.bookmarks.map((q: any) => <QuestionCard key={q.id} q={q} action={<button onClick={() => remove(q.id)} className="text-xs text-gray-400 hover:text-red-300">Remove</button>} />)}
-    </Card>
-  );
-}
-
-function Library({ sections }: { sections: string[] }) {
-  const [search, setSearch] = useState('');
-  const [section, setSection] = useState('');
-  const [q, setQ] = useState({ search: '', section: '' });
-  const { data, loading, error } = useApi<any>(`/assessments/library?${new URLSearchParams(q)}`);
-  return (
-    <Card>
-      <h3 className="text-xl font-semibold mb-1">Question explanation library</h3>
-      <p className="text-sm text-gray-400 mb-4">Every question you've attempted, with its correct answer and explanation.</p>
-      <form className="flex flex-wrap gap-3 mb-4" onSubmit={(e) => { e.preventDefault(); setQ({ search, section }); }}>
-        <div className="relative flex-1 min-w-48"><Search className="w-4 h-4 absolute left-3 top-3.5 text-gray-400" /><input className={`${input} pl-9`} placeholder="Search questions or topics" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
-        <select className={`${selectCls} w-auto`} value={section} onChange={(e) => setSection(e.target.value)}><option value="">All sections</option>{sections.map((s) => <option key={s}>{s}</option>)}</select>
-        <button className={btnGhost}>Search</button>
-      </form>
-      {loading ? <Loading /> : error ? <ErrorBox error={error} /> : !data.questions.length ? <Empty title="Nothing here yet" text="Questions appear after you attempt them in a test." /> : data.questions.map((x: any) => <QuestionCard key={x.id} q={x} />)}
     </Card>
   );
 }

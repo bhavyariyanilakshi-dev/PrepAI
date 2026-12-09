@@ -1,4 +1,5 @@
 import { Link } from 'react-router';
+import { ThemeToggle } from '../lib/theme';
 import { Brain, Sparkles, Target, TrendingUp, Zap, Code2, Video, FileText, Calendar, Compass, MessageSquare, Trophy } from 'lucide-react';
 import { useAuth } from '../lib/auth';
 import robot from '../../assets/robot-interviewer.png';
@@ -26,7 +27,8 @@ export function LandingPage() {
             <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-purple-500 to-blue-500 flex items-center justify-center"><Brain className="w-6 h-6" /></div>
             <span className="text-2xl font-bold bg-gradient-to-r from-purple-400 to-blue-400 bg-clip-text text-transparent">PrepAI</span>
           </div>
-          <nav className="flex items-center gap-6">
+          <nav className="flex items-center gap-4 md:gap-6">
+            <ThemeToggle />
             <a href="#features" className="hidden md:inline hover:text-purple-400 transition-colors">Features</a>
             <a href="#how" className="hidden md:inline hover:text-purple-400 transition-colors">How it works</a>
             <Link to={start} className="px-6 py-2 rounded-lg bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 transition-all">{user ? 'Open Dashboard' : 'Sign In'}</Link>

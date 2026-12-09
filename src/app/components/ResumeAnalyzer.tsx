@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { Upload, FileText, CheckCircle, AlertCircle, Loader2, Trash2, Sparkles, Video, History } from 'lucide-react';
+import { Upload, FileText, CheckCircle, AlertCircle, Loader2, Trash2, Sparkles, Video, History, Download } from 'lucide-react';
 import { Shell } from './Navigation';
 import { Card, PageHeader, Loading, ErrorBox, Empty, Pct, ClassBadge, Bar, Badge, useApi, btnPrimary, btnGhost, selectCls, input, fmtDate, BadgeToasts } from './kit';
-import { api } from '../lib/api';
+import { api, download, uploadWithProgress } from '../lib/api';
 
 export function ResumeAnalyzer() {
   const { data, loading, error, reload } = useApi<any>('/resume');
@@ -11,6 +11,8 @@ export function ResumeAnalyzer() {
   const { data: prof } = useApi<any>('/profile');
   const [dragging, setDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [notice, setNotice] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
@@ -26,14 +28,19 @@ export function ResumeAnalyzer() {
 
   const upload = async (file: File | undefined) => {
     if (!file) return;
-    setErr(null);
-    if (file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) return setErr('Please upload a PDF file.');
+    setErr(null); setNotice(null);
+    if (/\.doc$/i.test(file.name)) return setErr('Legacy .doc files are not supported — save the resume as .docx or PDF and upload again.');
+    if (!/\.(pdf|docx)$/i.test(file.name)) return setErr('Please upload a PDF (.pdf) or Word (.docx) file.');
+    if (!file.size) return setErr('The file is empty.');
     if (file.size > 5 * 1024 * 1024) return setErr('File is larger than 5 MB.');
-    setUploading(true);
+    setUploading(true); setProgress(0);
     try {
       const fd = new FormData(); fd.append('resume', file);
-      const r = await api('/resume/upload', { body: fd });
+      const r = await uploadWithProgress<any>('/resume/upload', fd, setProgress);
       setSelected(r.resume.id); reload();
+      setNotice(r.resume.replacesVersion
+        ? `Uploaded as version ${r.resume.version}; it is now your current resume (version ${r.resume.replacesVersion} is kept in history).`
+        : `Uploaded ${r.resume.filename} (${r.resume.characters.toLocaleString()} characters of text extracted).`);
       await analyze(r.resume.id);
     } catch (e: any) { setErr(e.message); } finally { setUploading(false); }
   };
@@ -60,15 +67,17 @@ export function ResumeAnalyzer() {
       <BadgeToasts badges={analysis?.badges} />
       <PageHeader title="AI Resume Analyzer" subtitle="Skill extraction, structure and completeness checks, job-role compatibility and job-description matching" />
       {err && <div className="mb-4"><ErrorBox error={err} /></div>}
+      {notice && !err && <div className="mb-4 p-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-emerald-200 text-sm flex items-center gap-2" role="status"><CheckCircle className="w-4 h-4" />{notice}</div>}
       <div className="grid lg:grid-cols-3 gap-6 mb-8">
         <Card className="lg:col-span-2">
           <div onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={(e) => { e.preventDefault(); setDragging(false); upload(e.dataTransfer.files[0]); }}
             className={`p-8 rounded-2xl border-2 border-dashed transition-all text-center ${dragging ? 'border-purple-500 bg-purple-500/10' : 'border-white/20'}`}>
             {uploading ? <Loader2 className="w-12 h-12 mx-auto animate-spin text-purple-400" /> : <Upload className="w-12 h-12 mx-auto text-purple-400 mb-3" />}
-            <h3 className="text-xl font-semibold mb-1">{uploading ? 'Uploading & extracting text…' : 'Upload your resume (PDF)'}</h3>
-            <p className="text-gray-400 text-sm mb-4">Drag and drop, or choose a file · text-based PDF · max 5 MB</p>
-            <input ref={fileRef} type="file" accept="application/pdf,.pdf" className="hidden" onChange={(e) => { upload(e.target.files?.[0]); e.target.value = ''; }} />
-            <button onClick={() => fileRef.current?.click()} disabled={uploading} className={btnPrimary}>Choose PDF</button>
+            <h3 className="text-xl font-semibold mb-1">{uploading ? (progress < 100 ? `Uploading… ${progress}%` : 'Extracting text…') : resumes.length ? 'Replace your resume' : 'Upload your resume'}</h3>
+            <p className="text-gray-400 text-sm mb-4">Drag and drop, or choose a file · PDF or DOCX · max 5 MB{resumes.length ? ' · the new file becomes your current version; older versions stay in history' : ''}</p>
+            {uploading && <div className="max-w-xs mx-auto mb-4 h-2 rounded-full bg-white/10 overflow-hidden" role="progressbar" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100} aria-label="Upload progress"><div className="h-full bg-gradient-to-r from-purple-500 to-blue-500 transition-all" style={{ width: `${progress}%` }} /></div>}
+            <input ref={fileRef} type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" className="hidden" onChange={(e) => { upload(e.target.files?.[0]); e.target.value = ''; }} />
+            <button onClick={() => fileRef.current?.click()} disabled={uploading} className={btnPrimary}>{resumes.length ? 'Choose a new file' : 'Choose file'}</button>
           </div>
           <div className="grid md:grid-cols-2 gap-4 mt-6">
             <label className="block"><span className="text-sm text-gray-300">Target job role</span>
@@ -87,8 +96,11 @@ export function ResumeAnalyzer() {
           <div className="flex items-center gap-2 mb-3"><History className="w-5 h-5 text-purple-300" /><h3 className="font-semibold">Versions & history</h3></div>
           {!resumes.length ? <p className="text-sm text-gray-400">No resumes uploaded yet.</p> : resumes.map((r: any) => (
             <div key={r.id} className="flex items-center justify-between py-2 text-sm border-b border-white/5">
-              <div className="flex items-center gap-2"><FileText className="w-4 h-4 text-gray-400" /><span>v{r.version} · {r.filename}</span></div>
-              <button onClick={() => remove(r.id)} aria-label={`Delete version ${r.version}`} className="text-gray-500 hover:text-red-300"><Trash2 className="w-4 h-4" /></button>
+              <div className="flex items-center gap-2 min-w-0"><FileText className="w-4 h-4 text-gray-400 shrink-0" /><span className="truncate">v{r.version} · {r.filename}</span>{r.id === resumes[0].id && <Badge className="text-emerald-300 border-emerald-500/30">current</Badge>}</div>
+              <div className="flex items-center gap-2 shrink-0">
+                {r.has_file && <button onClick={() => download(`/resume/${r.id}/file`, r.filename).catch((e) => setErr(e.message))} aria-label={`Download version ${r.version}`} className="text-gray-500 hover:text-blue-300"><Download className="w-4 h-4" /></button>}
+                <button onClick={() => remove(r.id)} aria-label={`Delete version ${r.version}`} className="text-gray-500 hover:text-red-300"><Trash2 className="w-4 h-4" /></button>
+              </div>
             </div>
           ))}
           {data.analyses.length > 0 && <div className="mt-4"><div className="text-sm font-medium mb-2">Past analyses</div>

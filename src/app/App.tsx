@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router';
 import { AuthProvider, RequireAuth } from './lib/auth';
+import { ThemeProvider } from './lib/theme';
 import { LandingPage } from './components/LandingPage';
 import { LoginPage, ResetPasswordPage } from './components/LoginPage';
 import { StudentDashboard } from './components/StudentDashboard';
@@ -21,9 +22,10 @@ const P = (el: JSX.Element, admin = false) => <RequireAuth admin={admin}>{el}</R
 
 export default function App() {
   return (
-    <div className="dark min-h-screen bg-gradient-to-br from-slate-950 via-purple-950 to-slate-900">
+    <div className="app-bg min-h-screen">
       <BrowserRouter>
         <AuthProvider>
+          <ThemeProvider>
           <Routes>
             <Route path="/" element={<LandingPage />} />
             <Route path="/login" element={<LoginPage />} />
@@ -46,6 +48,7 @@ export default function App() {
             <Route path="/admin" element={P(<AdminDashboard />, true)} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </ThemeProvider>
         </AuthProvider>
       </BrowserRouter>
     </div>

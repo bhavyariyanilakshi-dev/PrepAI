@@ -4,6 +4,7 @@ import { useState, type FormEvent, type ReactNode } from 'react';
 import { useAuth } from '../lib/auth';
 import { api } from '../lib/api';
 import { ErrorBox } from './kit';
+import { ThemeToggle } from '../lib/theme';
 
 function AuthLayout({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
   return (
@@ -12,6 +13,7 @@ function AuthLayout({ title, subtitle, children }: { title: string; subtitle: st
         <div className="absolute top-1/4 left-1/4 w-96 h-96 bg-purple-600/30 rounded-full blur-3xl" />
         <div className="absolute bottom-1/4 right-1/4 w-96 h-96 bg-blue-600/30 rounded-full blur-3xl" />
       </div>
+      <ThemeToggle className="absolute top-4 right-4" />
       <div className="relative w-full max-w-md">
         <Link to="/" className="flex items-center justify-center gap-2 mb-8">
           <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-purple-500 to-blue-500 flex items-center justify-center"><Brain className="w-7 h-7" /></div>

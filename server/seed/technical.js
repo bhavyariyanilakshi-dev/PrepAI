@@ -3,7 +3,7 @@ const PF = 'Programming Fundamentals', DSA = 'Data Structures and Algorithms', D
   OS = 'Operating Systems', CN = 'Computer Networks', OOP = 'Object-Oriented Programming', SE = 'Software Engineering',
   WEB = 'Web Development', PY = 'Python', JV = 'Java', C = 'C', CPP = 'C++';
 
-export const TECHNICAL_SECTIONS = [PF, DSA, DB, SQL, OS, CN, OOP, SE, WEB, PY, JV, C, CPP];
+export const TECHNICAL_SECTIONS = [PF, DSA, DB, SQL, OS, CN, OOP, SE, WEB, PY, JV, C, CPP, 'Cybersecurity'];
 
 export const TECHNICAL = [
   // Programming fundamentals

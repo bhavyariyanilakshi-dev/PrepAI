@@ -179,3 +179,115 @@
     line-height: 1.5;
   }
 }
+
+/* ============================================================ PrepAI dark / light theme
+   The components were written for a dark UI with Tailwind palette classes (text-white, bg-white/5, text-gray-400,
+   text-purple-300 …). Tailwind v4 resolves those through CSS variables, so light mode remaps the variables instead of
+   duplicating ~900 class names:
+     - "white" becomes navy → white text becomes navy text; translucent white cards/borders become navy tints
+     - grays darken; light accent shades (100–400) are derived from the hue's 500 shade darkened for contrast on white
+     - slate-900/950 surfaces (nav bar, popovers) become white
+   Theme class ("dark" | "light") is set on <html> by lib/theme.tsx. */
+
+html.dark {
+  --app-bg: radial-gradient(1200px 600px at 10% -10%, rgba(59, 130, 246, 0.18), transparent 60%),
+            radial-gradient(900px 500px at 100% 0%, rgba(139, 92, 246, 0.16), transparent 60%),
+            linear-gradient(160deg, #050b1a 0%, #0b1733 45%, #0a1228 100%);
+  --app-fg: #ffffff;
+  --surface-solid: #0f1a33;
+  --chart-grid: #334155;
+  --chart-axis: #94a3b8;
+  --chart-tooltip-bg: rgba(15, 23, 42, 0.95);
+  --chart-tooltip-fg: #f8fafc;
+  --chart-tooltip-border: rgba(255, 255, 255, 0.12);
+  color-scheme: dark;
+}
+
+html.light {
+  --app-bg: radial-gradient(1100px 520px at 10% -10%, rgba(59, 130, 246, 0.10), transparent 60%),
+            radial-gradient(900px 480px at 100% 0%, rgba(139, 92, 246, 0.08), transparent 60%),
+            linear-gradient(160deg, #f8fafc 0%, #eef3fb 50%, #f5f7fb 100%);
+  --app-fg: #0f172a;
+  --surface-solid: #ffffff;
+  --chart-grid: #e2e8f0;
+  --chart-axis: #64748b;
+  --chart-tooltip-bg: rgba(255, 255, 255, 0.98);
+  --chart-tooltip-fg: #0f172a;
+  --chart-tooltip-border: rgba(15, 23, 42, 0.12);
+  color-scheme: light;
+
+  --color-white: #0f172a;
+  /* black is used for code surfaces (bg-black/40) and modal backdrops (bg-black/60): slate keeps both light but distinct */
+  --color-black: #64748b;
+  --color-gray-100: #1e293b;
+  --color-gray-200: #1e293b;
+  --color-gray-300: #334155;
+  --color-gray-400: #475569;
+  --color-gray-500: #64748b;
+  --color-gray-600: #94a3b8;
+  --color-slate-900: #ffffff;
+  --color-slate-950: #f8fafc;
+
+  --color-purple-100: color-mix(in oklab, var(--color-purple-500) 50%, black);
+  --color-purple-200: color-mix(in oklab, var(--color-purple-500) 55%, black);
+  --color-purple-300: color-mix(in oklab, var(--color-purple-500) 70%, black);
+  --color-purple-400: color-mix(in oklab, var(--color-purple-500) 85%, black);
+  --color-blue-100: color-mix(in oklab, var(--color-blue-500) 50%, black);
+  --color-blue-200: color-mix(in oklab, var(--color-blue-500) 55%, black);
+  --color-blue-300: color-mix(in oklab, var(--color-blue-500) 70%, black);
+  --color-blue-400: color-mix(in oklab, var(--color-blue-500) 85%, black);
+  --color-emerald-100: color-mix(in oklab, var(--color-emerald-500) 45%, black);
+  --color-emerald-200: color-mix(in oklab, var(--color-emerald-500) 50%, black);
+  --color-emerald-300: color-mix(in oklab, var(--color-emerald-500) 60%, black);
+  --color-emerald-400: color-mix(in oklab, var(--color-emerald-500) 75%, black);
+  --color-green-100: color-mix(in oklab, var(--color-green-500) 45%, black);
+  --color-green-300: color-mix(in oklab, var(--color-green-500) 60%, black);
+  --color-green-400: color-mix(in oklab, var(--color-green-500) 75%, black);
+  --color-orange-100: color-mix(in oklab, var(--color-orange-500) 45%, black);
+  --color-orange-200: color-mix(in oklab, var(--color-orange-500) 50%, black);
+  --color-orange-300: color-mix(in oklab, var(--color-orange-500) 62%, black);
+  --color-orange-400: color-mix(in oklab, var(--color-orange-500) 78%, black);
+  --color-red-200: color-mix(in oklab, var(--color-red-500) 55%, black);
+  --color-red-300: color-mix(in oklab, var(--color-red-500) 70%, black);
+  --color-red-400: color-mix(in oklab, var(--color-red-500) 85%, black);
+  --color-yellow-100: color-mix(in oklab, var(--color-yellow-500) 40%, black);
+  --color-yellow-200: color-mix(in oklab, var(--color-yellow-500) 45%, black);
+  --color-yellow-300: color-mix(in oklab, var(--color-yellow-500) 52%, black);
+  --color-yellow-400: color-mix(in oklab, var(--color-yellow-500) 62%, black);
+  --color-amber-200: color-mix(in oklab, var(--color-amber-500) 50%, black);
+  --color-amber-400: color-mix(in oklab, var(--color-amber-500) 70%, black);
+  --color-pink-200: color-mix(in oklab, var(--color-pink-500) 55%, black);
+  --color-pink-300: color-mix(in oklab, var(--color-pink-500) 70%, black);
+  --color-pink-400: color-mix(in oklab, var(--color-pink-500) 85%, black);
+}
+
+.app-bg {
+  background: var(--app-bg);
+  background-attachment: fixed;
+  color: var(--app-fg);
+}
+
+/* Solid accent surfaces (gradient buttons, active tabs, avatars, badges) keep white text in both themes. */
+html.light :is([class~="from-purple-600"], [class~="from-purple-500"], [class~="bg-blue-600"], [class~="bg-pink-500"], [class~="from-yellow-500/90"]),
+html.light :is([class~="from-purple-600"], [class~="from-purple-500"], [class~="bg-blue-600"], [class~="bg-pink-500"], [class~="from-yellow-500/90"]) * {
+  color: #fff;
+}
+/* Light cards: a touch of elevation so translucent panels separate from the background. */
+html.light [class~="backdrop-blur-xl"]:is([class~="rounded-2xl"], [class~="rounded-3xl"]) {
+  background-color: rgba(255, 255, 255, 0.75);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 16px rgba(15, 23, 42, 0.05);
+}
+
+/* Native <select> popups: every option and option group (including grouped options such as the company list) gets
+   a solid, readable background and text colour in both themes. */
+select option,
+select optgroup {
+  background-color: var(--surface-solid);
+  color: var(--app-fg);
+}
+select optgroup { font-weight: 600; }
+select option:checked { background-color: #2563eb; color: #fff; }
+select:focus-visible, input:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 2px;
+}

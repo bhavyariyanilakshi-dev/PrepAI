@@ -34,7 +34,7 @@ r.get('/problems/:slug', ah(async (req, res) => {
   res.json({
     id: p.id, slug: p.slug, title: p.title, difficulty: p.difficulty, topic: p.topic, statement: p.statement,
     inputFormat: p.input_format, outputFormat: p.output_format, constraints: p.constraints,
-    samples: json.parse(p.sample_tests, []), hiddenCount: hidden.length,
+    samples: json.parse(p.sample_tests, []), sampleExplanation: p.sample_explanation || null, hiddenCount: hidden.length,
     starterCode: json.parse(p.starter_code, {}), timeLimitMs: p.time_limit_ms, memoryLimitMb: p.memory_limit_mb,
     // solution explanation unlocks after the first graded submission
     solution: subs.length ? { explanation: p.solution_explanation, time: p.expected_time, space: p.expected_space } : null,

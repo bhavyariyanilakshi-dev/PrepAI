@@ -22,7 +22,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => { setToken(null); setUser(null); }, []);
   const refresh = useCallback(async () => {
     if (!getToken()) { setUser(null); return; }
-    try { setUser((await api<{ user: User }>('/auth/me')).user); } catch { setToken(null); setUser(null); }
+    // Only a real authentication failure ends the session. While the API is unreachable or restarting (network
+    // error / 5xx), retry for a few seconds and keep the stored token so a reload restores the session.
+    for (let attempt = 0; ; attempt++) {
+      try { setUser((await api<{ user: User }>('/auth/me')).user); return; } catch (e: any) {
+        if (e?.status === 401 || e?.status === 403) { setToken(null); setUser(null); return; }
+        if (attempt >= 5) { setUser(null); return; }
+        await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)));
+      }
+    }
   }, []);
 
   useEffect(() => {

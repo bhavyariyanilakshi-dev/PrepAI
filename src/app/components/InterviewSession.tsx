@@ -8,7 +8,7 @@ import { RobotInterviewer, type RobotState } from './RobotInterviewer';
 import { useDictation, useSpeaker, ttsSupported } from '../lib/speech';
 import { api } from '../lib/api';
 
-const TYPE_LABEL: Record<string, string> = { hr: 'HR', behavioral: 'Behavioural', situational: 'Situational', technical: 'Technical', programming: 'Programming', project: 'Project', resume: 'Resume-based', role: 'Role-based' };
+const TYPE_LABEL: Record<string, string> = { hr: 'HR', behavioral: 'Behavioural', situational: 'Situational', technical: 'Technical', programming: 'Programming', project: 'Project', resume: 'Resume-based', role: 'Role-based', follow_up: 'Follow-up' };
 
 export function InterviewSession() {
   const { id } = useParams();
@@ -207,7 +207,7 @@ function Report({ st }: { st: any }) {
           <h3 className="font-semibold mb-4">Criteria</h3>
           {Object.values(r.criteria).map((c: any) => <div key={c.label} className="mb-3"><div className="flex justify-between text-sm mb-1"><span>{c.label} <span className="text-xs text-gray-500">({c.weight}%)</span></span><span><Pct value={c.percentage} /></span></div><Bar value={c.percentage} /></div>)}
         </Card>
-        <Card><ResponsiveContainer width="100%" height={260}><RadarChart data={radar}><PolarGrid stroke="#374151" /><PolarAngleAxis dataKey="k" stroke="#9CA3AF" fontSize={11} /><PolarRadiusAxis domain={[0, 100]} stroke="#4B5563" tick={false} /><Radar dataKey="v" stroke="#A78BFA" fill="#8B5CF6" fillOpacity={0.45} /></RadarChart></ResponsiveContainer></Card>
+        <Card><ResponsiveContainer width="100%" height={260}><RadarChart data={radar}><PolarGrid stroke="var(--chart-grid)" /><PolarAngleAxis dataKey="k" stroke="var(--chart-axis)" fontSize={11} /><PolarRadiusAxis domain={[0, 100]} stroke="#4B5563" tick={false} /><Radar dataKey="v" stroke="#A78BFA" fill="#8B5CF6" fillOpacity={0.45} /></RadarChart></ResponsiveContainer></Card>
       </div>
       <div className="grid md:grid-cols-3 gap-6 mb-8">
         <Card><h3 className="font-semibold text-emerald-300 mb-2">Strengths</h3><ul className="text-sm text-gray-300 list-disc pl-5 space-y-1">{(r.strengths.length ? r.strengths : ['Keep practising to build clear strengths.']).map((x: string, i: number) => <li key={i}>{x}</li>)}</ul></Card>

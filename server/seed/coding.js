@@ -3,11 +3,11 @@
 // guaranteed consistent. Hidden tests are never sent to the browser.
 
 // deterministic pseudo-random generator for reproducible hidden tests
-function rng(seed) {
+export function rng(seed) {
   let s = seed >>> 0;
   return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
 }
-const ints = (r, n, lo, hi) => Array.from({ length: n }, () => lo + Math.floor(r() * (hi - lo + 1)));
+export const ints = (r, n, lo, hi) => Array.from({ length: n }, () => lo + Math.floor(r() * (hi - lo + 1)));
 
 const STARTERS = {
   python: '# Read input from stdin and print the answer\nimport sys\n\ndef main():\n    data = sys.stdin.read().split()\n    # TODO: solve\n\nmain()\n',
@@ -23,7 +23,7 @@ const LINE_STARTERS = {
 };
 
 const P = [];
-function problem(def) {
+export function problem(def) {
   const tests = (list) => list.map((input) => ({ input, output: def.solve(input) }));
   P.push({
     slug: def.slug, title: def.title, difficulty: def.difficulty, topic: def.topic,
@@ -32,10 +32,13 @@ function problem(def) {
     starter_code: def.lineInput ? LINE_STARTERS : STARTERS,
     solution_explanation: def.explanation, expected_time: def.time, expected_space: def.space,
     time_limit_ms: def.timeLimit || 2000,
+    sample_explanation: def.sampleExplanation || null,
+    // hand-computed sample answers, checked against `solve` by the test suite (catches statement/solution mismatches)
+    expect: def.expect || null,
   });
 }
-const lines = (s) => s.replace(/\r/g, '').split('\n');
-const nums = (s) => s.trim().split(/\s+/).map(Number);
+export const lines = (s) => s.replace(/\r/g, '').split('\n');
+export const nums = (s) => s.trim().split(/\s+/).map(Number);
 
 problem({
   slug: 'sum-of-array', title: 'Sum of Array', difficulty: 'easy', topic: 'Arrays',

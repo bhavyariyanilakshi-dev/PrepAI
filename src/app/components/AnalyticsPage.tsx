@@ -58,7 +58,7 @@ export function AnalyticsPage() {
           <h3 className="text-lg font-semibold mb-4">Performance over time (90 days)</h3>
           {data.trend.length ? (
             <ResponsiveContainer width="100%" height={280}>
-              <LineChart data={data.trend}><CartesianGrid strokeDasharray="3 3" stroke="#374151" /><XAxis dataKey="date" stroke="#9CA3AF" tickFormatter={(v) => v.slice(5)} fontSize={12} /><YAxis domain={[0, 100]} stroke="#9CA3AF" unit="%" fontSize={12} /><Tooltip contentStyle={chartTooltip} /><Legend />
+              <LineChart data={data.trend}><CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" /><XAxis dataKey="date" stroke="var(--chart-axis)" tickFormatter={(v) => v.slice(5)} fontSize={12} /><YAxis domain={[0, 100]} stroke="var(--chart-axis)" unit="%" fontSize={12} /><Tooltip contentStyle={chartTooltip} /><Legend />
                 <Line dataKey="aptitude" stroke="#A78BFA" strokeWidth={2.5} connectNulls /><Line dataKey="technical" stroke="#60A5FA" strokeWidth={2.5} connectNulls /><Line dataKey="coding" stroke="#34D399" strokeWidth={2.5} connectNulls /><Line dataKey="interview" stroke="#F472B6" strokeWidth={2.5} connectNulls /><Line dataKey="revision" stroke="#FBBF24" strokeWidth={2} connectNulls strokeDasharray="4 3" />
               </LineChart>
             </ResponsiveContainer>
@@ -91,7 +91,7 @@ export function AnalyticsPage() {
           <h3 className="text-lg font-semibold mb-4">Topic-wise accuracy (weakest first)</h3>
           {topicChart.length ? (
             <ResponsiveContainer width="100%" height={Math.max(220, topicChart.length * 30)}>
-              <BarChart data={topicChart} layout="vertical" margin={{ left: 20 }}><CartesianGrid strokeDasharray="3 3" stroke="#374151" /><XAxis type="number" domain={[0, 100]} stroke="#9CA3AF" unit="%" /><YAxis type="category" dataKey="topic" stroke="#9CA3AF" width={130} fontSize={12} /><Tooltip contentStyle={chartTooltip} /><RBar dataKey="accuracy" fill="#8B5CF6" radius={[0, 6, 6, 0]} /></BarChart>
+              <BarChart data={topicChart} layout="vertical" margin={{ left: 20 }}><CartesianGrid strokeDasharray="3 3" stroke="var(--chart-grid)" /><XAxis type="number" domain={[0, 100]} stroke="var(--chart-axis)" unit="%" /><YAxis type="category" dataKey="topic" stroke="var(--chart-axis)" width={130} fontSize={12} /><Tooltip contentStyle={chartTooltip} /><RBar dataKey="accuracy" fill="#8B5CF6" radius={[0, 6, 6, 0]} /></BarChart>
             </ResponsiveContainer>
           ) : <p className="text-sm text-gray-400">No topic data yet.</p>}
         </Card>

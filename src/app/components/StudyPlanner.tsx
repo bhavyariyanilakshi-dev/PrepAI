@@ -3,10 +3,10 @@ import { Link } from 'react-router';
 import { Calendar, CheckCircle2, Circle, RefreshCw, Loader2, Target, Clock, SkipForward, AlertTriangle } from 'lucide-react';
 import { Shell } from './Navigation';
 import { Card, PageHeader, Loading, ErrorBox, Bar, Badge, useApi, btnPrimary, btnGhost, selectCls, input, BadgeToasts } from './kit';
-import { api } from '../lib/api';
+import { api, localDate } from '../lib/api';
 
 const catColor: Record<string, string> = { aptitude: 'from-purple-500 to-purple-600', technical: 'from-blue-500 to-blue-600', coding: 'from-emerald-500 to-teal-600', interview: 'from-pink-500 to-rose-600', revision: 'from-amber-500 to-orange-600', resume: 'from-indigo-500 to-violet-600' };
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => localDate();
 const dayLabel = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 
 export function StudyPlanner() {

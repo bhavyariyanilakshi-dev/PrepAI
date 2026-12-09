@@ -6,6 +6,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { errorHandler } from './middleware.js';
+import { clientDateMiddleware } from './clientDate.js';
 import authRoutes from './routes/auth.js';
 import profileRoutes from './routes/profile.js';
 import assessmentRoutes from './routes/assessments.js';
@@ -29,6 +30,7 @@ export function createApp() {
   const origins = (process.env.CORS_ORIGINS || 'http://localhost:5173').split(',').map((s) => s.trim());
   app.use('/api', cors({ origin: (o, cb) => cb(null, !o || origins.includes(o)), credentials: false }));
   app.use(express.json({ limit: '6mb' }));
+  app.use('/api', clientDateMiddleware);
   app.use('/api', rateLimit({ windowMs: 60 * 1000, limit: Number(process.env.API_RATE_LIMIT || 300), standardHeaders: true, legacyHeaders: false }));
 
   app.get('/api/health', (req, res) => res.json({ ok: true, llm: llmInfo(), executor: { mode: executorInfo().mode } }));

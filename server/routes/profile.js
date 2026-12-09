@@ -64,6 +64,18 @@ r.put('/', validate(profileSchema), ah(async (req, res) => {
   res.json(await loadProfile(req.user.id));
 }));
 
+// UI preferences (currently the colour theme), stored per user so they follow the account across devices.
+r.get('/preferences', ah(async (req, res) => {
+  const p = await get('SELECT theme FROM profiles WHERE user_id = ?', [req.user.id]);
+  res.json({ theme: p?.theme ?? null });
+}));
+
+r.put('/preferences', validate(z.object({ theme: z.enum(['dark', 'light']) })), ah(async (req, res) => {
+  await run(`INSERT INTO profiles (user_id, theme) VALUES (?, ?)
+             ON CONFLICT (user_id) DO UPDATE SET theme = excluded.theme, updated_at = utc_now_text()`, [req.user.id, req.body.theme]);
+  res.json({ theme: req.body.theme });
+}));
+
 r.get('/activity', ah(async (req, res) => {
   res.json({ activities: await all('SELECT type, description, xp, created_at FROM activities WHERE user_id = ? ORDER BY id DESC LIMIT 50', [req.user.id]) });
 }));

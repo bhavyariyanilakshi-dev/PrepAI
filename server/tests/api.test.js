@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import dotenv from 'dotenv';
 import pg from 'pg';
-import { openDatabase, closeDatabase, get, run, transaction, json } from '../db.js';
+import { openDatabase, closeDatabase, all, get, run, transaction, json } from '../db.js';
 import { seedDatabase } from '../seed/index.js';
 import { createApp } from '../app.js';
 
@@ -46,8 +46,24 @@ async function api(method, url, body, tok = token, raw = false) {
   return { status: res.status, data };
 }
 
+const UPLOAD_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), `tmp-uploads-${randomBytes(4).toString('hex')}`);
+
+// Minimal .docx (a ZIP with word/document.xml) built with JSZip, which mammoth already depends on.
+async function makeDocx(text) {
+  const { createRequire } = await import('node:module');
+  const JSZip = createRequire(import.meta.url)('jszip');
+  const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const body = text.split('\n').map((l) => `<w:p><w:r><w:t xml:space="preserve">${esc(l)}</w:t></w:r></w:p>`).join('');
+  const zip = new JSZip();
+  zip.file('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+  zip.file('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+  zip.file('word/document.xml', `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`);
+  return zip.generateAsync({ type: 'nodebuffer' });
+}
+
 before(async () => {
   delete process.env.LLM_BASE_URL; delete process.env.LLM_MODEL;
+  process.env.UPLOAD_DIR = UPLOAD_DIR; // uploaded resumes go to a throw-away folder, not server/data
   // Use the Docker sandbox when Docker is running (the real execution path); fall back to the local dev runner otherwise.
   // TEST_EXECUTOR overrides both.
   const { spawnSync } = await import('node:child_process');
@@ -67,6 +83,7 @@ after(async () => {
   await closeDatabase();
   // remove ONLY the throw-away schema this run created (name is generated above, never user input)
   if (/^prepai_test_[0-9a-f]{10}$/.test(TEST_SCHEMA)) await adminQuery(`DROP SCHEMA IF EXISTS ${TEST_SCHEMA} CASCADE`);
+  fs.rmSync(UPLOAD_DIR, { recursive: true, force: true });
 });
 
 test('auth: validation, register, login, me, wrong password', async () => {
@@ -294,6 +311,78 @@ test('resume: rejects non-PDF, uploads PDF, extracts skills, JD matching, versio
   assert.equal(iv.status, 201);
 });
 
+test('resume: DOCX upload replaces the current version, original stored privately, duplicates and .doc rejected', async () => {
+  const docx = await makeDocx(SAMPLE_RESUME.replace('Python', 'Python, Rust'));
+  const doc = new FormData(); doc.append('resume', new Blob([Buffer.from('not really a doc file')], { type: 'application/msword' }), 'old.doc');
+  assert.equal((await api('POST', '/resume/upload', doc)).status, 400);
+  const fake = new FormData(); fake.append('resume', new Blob([Buffer.from('plain text pretending to be docx')], { type: 'application/octet-stream' }), 'fake.docx');
+  assert.equal((await api('POST', '/resume/upload', fake)).status, 400, 'magic-byte check');
+  const big = new FormData(); big.append('resume', new Blob([Buffer.alloc(5 * 1024 * 1024 + 10, 1)], { type: 'application/pdf' }), 'big.pdf');
+  assert.equal((await api('POST', '/resume/upload', big)).status, 413);
+
+  const fd = new FormData(); fd.append('resume', new Blob([docx], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), 'My Resume.docx');
+  const up = await api('POST', '/resume/upload', fd);
+  assert.equal(up.status, 201, JSON.stringify(up.data));
+  assert.equal(up.data.resume.kind, 'docx');
+  assert.equal(up.data.resume.replacesVersion, 1, 'second upload becomes v2 and replaces v1 as current');
+  const id = up.data.resume.id;
+  const list = await api('GET', '/resume');
+  assert.equal(list.data.resumes[0].id, id, 'newest version is listed first (current)');
+  assert.equal(list.data.resumes.length, 2, 'older version kept in history');
+
+  // the stored original is byte-identical, served only to its owner, and stored under a random name
+  const own = await fetch(`${base}/resume/${id}/file`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal(own.status, 200);
+  assert.ok(Buffer.from(await own.arrayBuffer()).equals(docx));
+  assert.match(own.headers.get('content-disposition'), /attachment; filename="My Resume.docx"/);
+  const row = await get('SELECT storage_key, sha256, file_kind FROM resumes WHERE id = ?', [id]);
+  assert.match(row.storage_key, /^\d+\/[0-9a-f]{32}\.docx$/);
+  assert.ok(fs.existsSync(path.join(UPLOAD_DIR, row.storage_key)));
+  const other = await api('POST', '/auth/register', { name: 'Second Resume User', email: `resume-owner-${randomBytes(3).toString('hex')}@prepai.test`, password: 'Passw0rd!x' });
+  const theirs = await fetch(`${base}/resume/${id}/file`, { headers: { Authorization: `Bearer ${other.data.token}` } });
+  assert.equal(theirs.status, 404, 'another user cannot download it');
+
+  const again = new FormData(); again.append('resume', new Blob([docx], { type: 'application/octet-stream' }), 'copy.docx');
+  assert.equal((await api('POST', '/resume/upload', again)).status, 409, 'identical file is detected');
+
+  const an = await api('POST', `/resume/${id}/analyze`, {});
+  assert.equal(an.status, 200);
+  assert.ok(an.data.result.extracted.technicalSkills.includes('Rust'), 'analysis uses the DOCX text');
+  assert.ok(Array.isArray(an.data.result.extracted.internships));
+
+  assert.equal((await api('DELETE', `/resume/${id}`)).status, 200);
+  assert.ok(!fs.existsSync(path.join(UPLOAD_DIR, row.storage_key)), 'deleting a version removes its stored file');
+});
+
+test('interview: resume-based questions by default, rule-based follow-ups inserted (max 2, no chains)', async () => {
+  const mixed = await api('POST', '/interview/start', { targetRole: 'Backend Developer', category: 'mixed', durationMin: 15 });
+  assert.equal(mixed.status, 201);
+  assert.equal(mixed.data.resumeUsed, true, 'mixed interviews include questions from the uploaded resume');
+
+  const iv = await api('POST', '/interview/start', { targetRole: 'Backend Developer', category: 'resume', durationMin: 9 });
+  assert.equal(iv.status, 201);
+  const id = iv.data.id; const total0 = iv.data.total;
+  assert.ok(['project', 'resume'].includes(iv.data.current.type));
+  // a short, vague answer misses the reference key points -> a follow-up is asked next
+  const a1 = await api('POST', `/interview/${id}/answer`, { idx: 0, answer: 'It was a good project and I liked working on it a lot overall.' });
+  assert.equal(a1.status, 200);
+  assert.equal(a1.data.next.type, 'follow_up');
+  assert.equal(a1.data.next.idx, 1);
+  assert.equal(a1.data.state.total, total0 + 1);
+  // answering the follow-up never produces a follow-up of a follow-up
+  const a2 = await api('POST', `/interview/${id}/answer`, { idx: 1, answer: 'It was a good project and I liked working on it a lot overall.' });
+  assert.notEqual(a2.data.next?.type, 'follow_up');
+  // idx stays contiguous after the shift
+  const idxs = (await all('SELECT idx FROM interview_turns WHERE interview_id = ? ORDER BY idx', [id])).map((x) => x.idx);
+  assert.deepEqual(idxs, idxs.map((_, i) => i));
+  // at most two follow-ups per interview
+  let s = a2.data.state;
+  while (s.current) s = (await api('POST', `/interview/${id}/answer`, { idx: s.current.idx, answer: 'It was a good project and I liked working on it a lot overall.' })).data.state;
+  assert.ok(s.answered.filter((t) => t.type === 'follow_up').length <= 2);
+  const fin = await api('POST', `/interview/${id}/finish`);
+  assert.equal(fin.data.status, 'completed');
+});
+
 test('planner: create from data, complete task, adapt keeps history', async () => {
   const p = await api('POST', '/planner', { goal: 'Campus placements', targetRole: 'Software Engineer', weeks: 2, minutesPerDay: 120 });
   assert.equal(p.status, 201);
@@ -349,7 +438,7 @@ test('dashboard, analytics, reports, career, skill gap, gamification, leaderboar
 test('admin: authorization, stats, question CRUD, CSV import, scoring weights', async () => {
   assert.equal((await api('GET', '/admin/stats')).status, 403);
   const st = await api('GET', '/admin/stats', undefined, adminToken);
-  assert.equal(st.data.students, 2);
+  assert.equal(st.data.students, 3); // main user, the password-reset user and the resume-ownership user
   const q = { category: 'aptitude', section: 'Quantitative Aptitude', topic: 'Percentages', difficulty: 'easy', question: 'What is 10% of 200?', options: ['10', '20', '30', '40'], correct_index: 1, explanation: '0.1 × 200 = 20', company: 'TCS', year: 2023, is_previous_year: true };
   const c = await api('POST', '/admin/questions', q, adminToken);
   assert.equal(c.status, 201);

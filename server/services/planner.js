@@ -2,13 +2,15 @@
 // Topic priority weight = 0.5 + (100 − accuracy)/100 for weak topics; untested areas get diagnostic tasks;
 // a smooth weighted round-robin spreads topics across days so the weakest topics recur most often.
 import { all, get, run, transaction, json } from '../db.js';
+import { requestToday } from '../clientDate.js';
 import { findRole, ROLES } from '../seed/roles.js';
 import { TECHNICAL_SECTIONS } from '../seed/technical.js';
 import { performanceSummary, strengthsAndWeaknesses } from './analytics.js';
 
-const APT_SECTIONS = ['Quantitative Aptitude', 'Logical Reasoning', 'Verbal Ability', 'Data Interpretation'];
+const APT_SECTIONS = ['Quantitative Aptitude', 'Logical Reasoning', 'Verbal Ability', 'Data Interpretation', 'Analytical Reasoning'];
 const addDays = (iso, n) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-export const todayIso = () => new Date().toISOString().slice(0, 10);
+// the student's local date for this request (see clientDate.js), falling back to UTC
+export const todayIso = () => requestToday();
 const q = (o) => new URLSearchParams(o).toString();
 
 async function buildCandidates(userId, roleName) {

@@ -12,11 +12,16 @@ export function CodingPractice() {
   const [params] = useSearchParams();
   const [topic, setTopic] = useState(params.get('topic') || '');
   const [difficulty, setDifficulty] = useState('');
+  const [progress, setProgress] = useState('');
+  const [query, setQuery] = useState('');
   const { data, loading, error } = useApi<any>('/coding/problems');
-  const topics = useMemo(() => [...new Set((data?.problems || []).map((p: any) => p.topic))] as string[], [data]);
+  const topics = useMemo(() => ([...new Set((data?.problems || []).map((p: any) => p.topic))] as string[]).sort(), [data]);
   if (loading) return <Shell><Loading /></Shell>;
   if (error) return <Shell><ErrorBox error={error} /></Shell>;
-  const list = data.problems.filter((p: any) => (!topic || p.topic === topic) && (!difficulty || p.difficulty === difficulty));
+  const q = query.trim().toLowerCase();
+  const list = data.problems.filter((p: any) => (!topic || p.topic === topic) && (!difficulty || p.difficulty === difficulty)
+    && (!progress || (progress === 'todo' ? p.status !== 'solved' : p.status === progress))
+    && (!q || p.title.toLowerCase().includes(q) || p.topic.toLowerCase().includes(q)));
   return (
     <Shell>
       <PageHeader title="Coding Practice" subtitle="Solve DSA problems in Python, Java, C, C++ or JavaScript — graded on sample and hidden test cases" />
@@ -30,6 +35,13 @@ export function CodingPractice() {
         </Card>
       </div>
       <Card>
+        <div className="flex flex-col sm:flex-row gap-3 mb-4">
+          <input className={`${selectCls.replace(' cursor-pointer', '')} flex-1`} placeholder="Search problems by title or topic…" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search problems" />
+          <select className={`${selectCls} sm:w-48`} value={progress} onChange={(e) => setProgress(e.target.value)} aria-label="Filter by progress">
+            <option value="">All problems</option><option value="todo">Not solved yet</option><option value="attempted">Attempted, not solved</option><option value="solved">Solved</option>
+          </select>
+        </div>
+        <div className="text-xs text-gray-400 mb-2">Showing {list.length} of {data.problems.length} problems</div>
         {!list.length ? <Empty title="No problems match these filters" /> : (
           <div className="divide-y divide-white/5">
             {list.map((p: any) => (
@@ -142,6 +154,7 @@ export function CodingProblem() {
                   <div><div className="text-xs text-gray-400 mb-1">Sample output {i + 1}</div><pre className="p-3 rounded-lg bg-black/40 border border-white/10 overflow-x-auto">{s.output}</pre></div>
                 </div>
               ))}
+              {p.sampleExplanation && <div><div className="font-semibold mb-1">Explanation</div><p className="text-gray-300 whitespace-pre-wrap">{p.sampleExplanation}</p></div>}
               <p className="text-xs text-gray-500">Plus {p.hiddenCount} hidden test case(s) on submission · time limit {p.timeLimitMs / 1000}s · memory {p.memoryLimitMb} MB</p>
             </div>
           )}
