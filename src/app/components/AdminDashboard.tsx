@@ -65,15 +65,17 @@ function Students({ notify }: { notify: (s: string) => void }) {
   const [q, setQ] = useState('');
   const { data, loading, error, reload } = useApi<any>(`/admin/students?search=${encodeURIComponent(q)}`);
   const [view, setView] = useState<any>(null);
+  const [showHidden, setShowHidden] = useState(false);
+  const hiddenCount = data?.students?.filter((s: any) => s.hidden).length ?? 0;
   const patch = async (id: number, body: any) => { try { await api(`/admin/students/${id}`, { method: 'PATCH', body }); notify('Updated'); reload(); } catch (e: any) { alert(e.message); } };
   const open = async (id: number) => setView(await api(`/admin/students/${id}`));
   return (
     <div className="grid lg:grid-cols-3 gap-6">
       <Card className="lg:col-span-2">
-        <form className="flex gap-2 mb-4" onSubmit={(e) => { e.preventDefault(); setQ(search); }}><div className="relative flex-1"><Search className="w-4 h-4 absolute left-3 top-3.5 text-gray-400" /><input className={`${input} pl-9`} placeholder="Search by name or email" value={search} onChange={(e) => setSearch(e.target.value)} /></div><button className={btnGhost}>Search</button></form>
+        <form className="flex gap-2 mb-4" onSubmit={(e) => { e.preventDefault(); setQ(search); }}><div className="relative flex-1"><Search className="w-4 h-4 absolute left-3 top-3.5 text-gray-400" /><input className={`${input} pl-9`} placeholder="Search by name or email" value={search} onChange={(e) => setSearch(e.target.value)} /></div><button className={btnGhost}>Search</button><button type="button" onClick={() => setShowHidden(!showHidden)} className={btnGhost}>{showHidden ? 'All students' : `Hidden students (${hiddenCount})`}</button></form>
         {loading ? <Loading /> : error ? <ErrorBox error={error} /> : (
           <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left text-gray-400 border-b border-white/10"><th className="py-2">Name</th><th>Role</th><th>Tests</th><th>Avg</th><th>XP</th><th>Status</th><th /></tr></thead>
-            <tbody>{data.students.map((s: any) => (
+            <tbody>{data.students.filter((s: any) => !!s.hidden === showHidden).map((s: any) => (
               <tr key={s.id} className="border-b border-white/5">
                 <td className="py-2"><button onClick={() => open(s.id)} className="hover:text-purple-300 text-left"><div>{s.name}</div><div className="text-xs text-gray-500">{s.email}</div></button></td>
                 <td><Badge className={s.role === 'admin' ? 'text-pink-200 border-pink-500/30' : 'text-gray-300 border-white/10'}>{s.role}</Badge></td>
@@ -85,7 +87,7 @@ function Students({ notify }: { notify: (s: string) => void }) {
                   <button onClick={() => { if (confirm(`Make ${s.name} ${s.role === 'admin' ? 'a student' : 'an admin'}?`)) patch(s.id, { role: s.role === 'admin' ? 'student' : 'admin' }); }} className="text-xs px-2 py-1 rounded bg-white/5 hover:bg-white/10">{s.role === 'admin' ? 'Make student' : 'Make admin'}</button>
                 </td>
               </tr>
-            ))}</tbody></table></div>
+            ))}</tbody></table>{showHidden && !hiddenCount && <p className="text-sm text-gray-400 py-4">No hidden students.</p>}</div>
         )}
       </Card>
       <Card>
