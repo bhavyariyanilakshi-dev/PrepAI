@@ -548,3 +548,32 @@ test('tutor resume mode: needs a resume, template fallback without LLM, grounded
     srv.close();
   }
 });
+
+test('admin can hide a student from the leaderboard and restore them; data is untouched; students cannot', async () => {
+  const me = (await api('GET', '/auth/me')).data.user;
+  const before = await get('SELECT is_active, xp, password_hash FROM users WHERE id = ?', [me.id]);
+  const tests = (await get('SELECT COUNT(*) AS c FROM assessments WHERE user_id = ?', [me.id])).c;
+  // a fresh student account views the leaderboard (otherToken's account was deactivated by the admin test)
+  const viewer = (await api('POST', '/auth/register', { name: 'Leaderboard Viewer', email: `viewer-${randomBytes(3).toString('hex')}@prepai.test`, password: 'Passw0rd!x' }, null)).data.token;
+  const onBoard = async (tok) => { const r = await api('GET', '/leaderboard', undefined, tok); assert.equal(r.status, 200, JSON.stringify(r.data)); return r.data.leaders.some((x) => x.id === me.id); };
+  assert.ok(await onBoard(viewer), 'visible before hiding');
+
+  assert.equal((await api('PATCH', `/admin/students/${me.id}`, { hidden: true })).status, 403, 'students cannot use admin controls');
+  assert.equal((await api('PATCH', `/admin/students/${me.id}`, { hidden: true }, viewer)).status, 403);
+  assert.ok(await onBoard(viewer), 'a refused request changes nothing');
+
+  assert.equal((await api('PATCH', `/admin/students/${me.id}`, { hidden: true }, adminToken)).status, 200);
+  assert.equal((await api('GET', '/admin/students', undefined, adminToken)).data.students.find((s) => s.id === me.id).hidden, true, 'admin still sees and manages hidden students');
+  assert.ok(!await onBoard(viewer), 'hidden from other students');
+  assert.ok(!await onBoard(token), 'hidden from the listing for the student too');
+  assert.equal((await api('GET', '/leaderboard?period=weekly', undefined, viewer)).data.leaders.some((x) => x.id === me.id), false);
+
+  // nothing about the account or its records changed, and the student can still use the app
+  assert.deepEqual(await get('SELECT is_active, xp, password_hash FROM users WHERE id = ?', [me.id]), before);
+  assert.equal((await get('SELECT COUNT(*) AS c FROM assessments WHERE user_id = ?', [me.id])).c, tests);
+  assert.equal((await api('GET', '/auth/me')).status, 200);
+
+  assert.equal((await api('PATCH', `/admin/students/${me.id}`, { hidden: false }, adminToken)).status, 200);
+  assert.ok(await onBoard(viewer), 'visible again after restoring');
+  assert.equal((await api('GET', '/admin/students', undefined, adminToken)).data.students.find((s) => s.id === me.id).hidden, false);
+});

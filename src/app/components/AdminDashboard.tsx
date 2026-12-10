@@ -78,8 +78,9 @@ function Students({ notify }: { notify: (s: string) => void }) {
                 <td className="py-2"><button onClick={() => open(s.id)} className="hover:text-purple-300 text-left"><div>{s.name}</div><div className="text-xs text-gray-500">{s.email}</div></button></td>
                 <td><Badge className={s.role === 'admin' ? 'text-pink-200 border-pink-500/30' : 'text-gray-300 border-white/10'}>{s.role}</Badge></td>
                 <td>{s.assessments}</td><td>{s.avg ?? '—'}{s.avg !== null ? '%' : ''}</td><td>{s.xp}</td>
-                <td>{s.is_active ? <span className="text-emerald-300 text-xs">Active</span> : <span className="text-red-300 text-xs">Deactivated</span>}</td>
+                <td>{s.is_active ? <span className="text-emerald-300 text-xs">Active</span> : <span className="text-red-300 text-xs">Deactivated</span>}{s.hidden && <span className="text-amber-300 text-xs block">Hidden</span>}</td>
                 <td className="text-right whitespace-nowrap">
+                  {s.role === 'student' && <button onClick={() => patch(s.id, { hidden: !s.hidden })} className="text-xs px-2 py-1 rounded bg-white/5 hover:bg-white/10 mr-1">{s.hidden ? 'Unhide' : 'Hide'}</button>}
                   <button onClick={() => patch(s.id, { is_active: !s.is_active })} className="text-xs px-2 py-1 rounded bg-white/5 hover:bg-white/10 mr-1">{s.is_active ? 'Deactivate' : 'Activate'}</button>
                   <button onClick={() => { if (confirm(`Make ${s.name} ${s.role === 'admin' ? 'a student' : 'an admin'}?`)) patch(s.id, { role: s.role === 'admin' ? 'student' : 'admin' }); }} className="text-xs px-2 py-1 rounded bg-white/5 hover:bg-white/10">{s.role === 'admin' ? 'Make student' : 'Make admin'}</button>
                 </td>

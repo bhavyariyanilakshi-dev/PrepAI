@@ -65,12 +65,12 @@ export function AIInterviewDashboard() {
               <Link to="/resume-analyzer" className="underline font-medium">Upload resume →</Link>
             </div>
           )}
+          {config.llm.configured && (
           <div className="mt-4 p-3 rounded-xl bg-white/5 border border-white/10 text-xs text-gray-300 flex gap-2">
             <Info className="w-4 h-4 shrink-0 text-purple-300" />
-            <span>{config.llm.configured
-              ? `Questions are tailored and answers evaluated by the configured AI model (${config.llm.model}) against a structured rubric.`
-              : 'No AI model is configured on the server. Questions come from the PrepAI bank and from templates filled with details parsed from your resume; follow-up questions and scores come from the rule-based evaluator (key-point coverage, relevance, structure, clarity). Every score shows its evidence.'}</span>
+            <span>{`Questions are tailored and answers evaluated by the configured AI model (${config.llm.model}) against a structured rubric.`}</span>
           </div>
+          )}
           {err && <div className="mt-4"><ErrorBox error={err} /></div>}
           <button onClick={start} disabled={busy || !form.targetRole} className={`${btnPrimary} mt-6`}>{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />} Start interview</button>
         </Card>

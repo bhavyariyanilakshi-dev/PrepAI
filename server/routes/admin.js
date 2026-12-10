@@ -42,7 +42,8 @@ r.get('/students', ah(async (req, res) => {
                     (SELECT COUNT(*) FROM assessments a WHERE a.user_id = u.id AND a.status = 'submitted') AS assessments,
                     (SELECT ROUND(AVG(percentage)::numeric, 1) FROM assessments a WHERE a.user_id = u.id AND a.status = 'submitted') AS avg
                     FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE (LOWER(u.name) LIKE ? OR LOWER(u.email) LIKE ?) ORDER BY u.id DESC LIMIT 200`, [s, s]);
-  res.json({ students: rows });
+  const hidden = await getSetting('hidden_students', []);
+  res.json({ students: rows.map((x) => ({ ...x, hidden: hidden.includes(x.id) })) });
 }));
 
 r.get('/students/:id', ah(async (req, res) => {
@@ -51,12 +52,17 @@ r.get('/students/:id', ah(async (req, res) => {
   res.json({ user: u, profile: await get('SELECT * FROM profiles WHERE user_id = ?', [u.id]), performance: await performanceSummary(u.id), recent: await recentAssessments(u.id, 10) });
 }));
 
-r.patch('/students/:id', validate(z.object({ is_active: z.boolean().optional(), role: z.enum(['student', 'admin']).optional() })), ah(async (req, res) => {
+r.patch('/students/:id', validate(z.object({ is_active: z.boolean().optional(), role: z.enum(['student', 'admin']).optional(), hidden: z.boolean().optional() })), ah(async (req, res) => {
   const id = Number(req.params.id);
   if (id === req.user.id) return res.status(400).json({ error: 'You cannot change your own account status or role' });
   if (!await get('SELECT id FROM users WHERE id = ?', [id])) return res.status(404).json({ error: 'User not found' });
   if (req.body.is_active !== undefined) await run('UPDATE users SET is_active = ? WHERE id = ?', [req.body.is_active ? 1 : 0, id]);
   if (req.body.role) await run('UPDATE users SET role = ? WHERE id = ?', [req.body.role, id]);
+  // reversible: hiding only removes the student's name from student-facing listings; no user data is changed
+  if (req.body.hidden !== undefined) {
+    const hidden = (await getSetting('hidden_students', [])).filter((x) => x !== id);
+    await setSetting('hidden_students', req.body.hidden ? [...hidden, id] : hidden);
+  }
   res.json({ ok: true });
 }));
 

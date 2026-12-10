@@ -123,7 +123,6 @@ export function AssessmentsHub() {
               <li><b>Pattern mocks</b> mix PrepAI bank questions using a section split modelled on the company's commonly reported test pattern. They are <i>not</i> official papers — check the latest pattern in the company's official notification.</li>
               <li>Results count towards your aptitude score.</li>
             </ul>
-            {cat.previousYearCount === 0 && <p className="text-sm text-orange-200 mt-4">No previous-year questions have been imported yet.</p>}
           </Card>
         </div>
       )}

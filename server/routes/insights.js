@@ -1,6 +1,6 @@
 // Dashboard, analytics, reports, career, skill gap, gamification, leaderboard and notifications.
 import { Router } from 'express';
-import { all, get, run } from '../db.js';
+import { all, get, run, getSetting } from '../db.js';
 import { auth, ah } from '../middleware.js';
 import { performanceSummary, strengthsAndWeaknesses, timeAnalysis, trend, periodReport, recentAssessments, scoringConfig } from '../services/analytics.js';
 import { gamificationSummary, notify } from '../services/gamification.js';
@@ -119,10 +119,11 @@ r.get('/gamification', ah(async (req, res) => res.json(await gamificationSummary
 r.get('/leaderboard', ah(async (req, res) => {
   const period = req.query.period === 'weekly' ? 'weekly' : 'all';
   const since = new Date(Date.now() - 7 * 86400000).toISOString().replace('T', ' ').slice(0, 19);
+  const hidden = await getSetting('hidden_students', []); // students an admin has hidden from listings
   const rows = period === 'weekly'
     ? await all(`SELECT u.id, u.name, u.streak, COALESCE(SUM(a.xp),0) AS xp, p.college FROM users u LEFT JOIN activities a ON a.user_id = u.id AND a.created_at >= ? LEFT JOIN profiles p ON p.user_id = u.id
-           WHERE u.role = 'student' AND u.is_active = 1 GROUP BY u.id, p.college HAVING COALESCE(SUM(a.xp),0) > 0 ORDER BY xp DESC, u.id LIMIT 50`, [since])
-    : await all(`SELECT u.id, u.name, u.streak, u.xp, p.college FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.role = 'student' AND u.is_active = 1 AND u.xp > 0 ORDER BY u.xp DESC, u.id LIMIT 50`);
+           WHERE u.role = 'student' AND u.is_active = 1 AND u.id <> ALL(?::int[]) GROUP BY u.id, p.college HAVING COALESCE(SUM(a.xp),0) > 0 ORDER BY xp DESC, u.id LIMIT 50`, [since, hidden])
+    : await all(`SELECT u.id, u.name, u.streak, u.xp, p.college FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.role = 'student' AND u.is_active = 1 AND u.id <> ALL(?::int[]) AND u.xp > 0 ORDER BY u.xp DESC, u.id LIMIT 50`, [hidden]);
   const withStats = await Promise.all(rows.map(async (x, i) => {
     const s = await get(`SELECT COUNT(*) AS tests, AVG(percentage) AS avg FROM assessments WHERE user_id = ? AND status = 'submitted'`, [x.id]);
     const badges = (await get('SELECT COUNT(*) AS c FROM badges_earned WHERE user_id = ?', [x.id])).c;
@@ -134,7 +135,7 @@ r.get('/leaderboard', ah(async (req, res) => {
   let myRank = me?.rank ?? null;
   if (!me && period === 'all') {
     const u = await get('SELECT xp FROM users WHERE id = ?', [req.user.id]);
-    myRank = u.xp > 0 ? (await get("SELECT COUNT(*) + 1 AS r FROM users WHERE role = 'student' AND is_active = 1 AND xp > ?", [u.xp])).r : null;
+    myRank = u.xp > 0 ? (await get("SELECT COUNT(*) + 1 AS r FROM users WHERE role = 'student' AND is_active = 1 AND id <> ALL(?::int[]) AND xp > ?", [hidden, u.xp])).r : null;
   }
   res.json({ period, leaders: withStats, myRank });
 }));
