@@ -1,0 +1,25 @@
+Ananya Rao
+ananya.rao@example.com | +91 90000 00000 | github.com/example-ananya
+
+EDUCATION
+B.Tech in Computer Science and Engineering, Example Institute of Technology, 2022 - 2026, CGPA 8.4
+
+TECHNICAL SKILLS
+Python, JavaScript, React, Node.js, Express, MongoDB, PostgreSQL, Docker, Git, REST APIs, Data Structures, Machine Learning, scikit-learn, Pandas
+
+PROJECTS
+Campus Food Ordering App
+- Built a React and Node.js web app for ordering food from 6 campus canteens, used by 400+ students.
+- Designed REST APIs with Express and stored orders in MongoDB; added JWT authentication.
+- Reduced order wait time by 30% with a live queue view using WebSockets.
+Crop Disease Classifier
+- Trained a scikit-learn random forest on 5,000 leaf images using colour-histogram features, reaching 87% accuracy.
+- Served predictions through a Flask API packaged with Docker.
+
+EXPERIENCE
+Software Development Intern, Example Analytics Pvt Ltd (May 2025 - July 2025)
+- Migrated a reporting dashboard's backend from MySQL to PostgreSQL and wrote indexed queries that cut load time from 6 s to 1.5 s.
+- Wrote unit tests in Python with pytest for the ETL pipeline.
+
+CERTIFICATIONS
+AWS Cloud Practitioner

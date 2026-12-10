@@ -9,7 +9,7 @@
     "server": "node --watch server/index.js",
     "build": "vite build",
     "start": "node server/index.js",
-    "test": "node --test server/tests/scoring.test.js server/tests/coding-bank.test.js server/tests/question-bank.test.js server/tests/api.test.js"
+    "test": "node --test server/tests/scoring.test.js server/tests/coding-bank.test.js server/tests/question-bank.test.js server/tests/resume-tutor.test.js server/tests/api.test.js"
   },
   "dependencies": {
     "@emotion/react": "11.14.0",

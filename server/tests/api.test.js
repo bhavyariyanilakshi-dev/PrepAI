@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
+import http from 'node:http';
 import dotenv from 'dotenv';
 import pg from 'pg';
 import { openDatabase, closeDatabase, all, get, run, transaction, json } from '../db.js';
@@ -63,6 +64,7 @@ async function makeDocx(text) {
 
 before(async () => {
   delete process.env.LLM_BASE_URL; delete process.env.LLM_MODEL;
+  delete process.env.TUTOR_LLM_BASE_URL; delete process.env.TUTOR_LLM_MODEL; delete process.env.TUTOR_LLM_API_KEY;
   process.env.UPLOAD_DIR = UPLOAD_DIR; // uploaded resumes go to a throw-away folder, not server/data
   // Use the Docker sandbox when Docker is running (the real execution path); fall back to the local dev runner otherwise.
   // TEST_EXECUTOR overrides both.
@@ -476,4 +478,73 @@ test('data persists in PostgreSQL across reconnects; migrations are idempotent; 
   // placeholders inside string literals are left alone; named params reuse one slot
   assert.equal((await get("SELECT 'a?b@c' AS s, ? AS n", [7])).s, 'a?b@c');
   assert.equal((await get('SELECT @x::int + @x::int AS n', { x: 2 })).n, 4);
+});
+
+test('tutor resume mode: needs a resume, template fallback without LLM, grounded LLM questions, resume context in chat', async () => {
+  const reg = await api('POST', '/auth/register', { name: 'Tutor Resume User', email: `tutor-resume-${randomBytes(3).toString('hex')}@prepai.test`, password: 'Passw0rd!x' }, null);
+  assert.equal(reg.status, 201, JSON.stringify(reg.data));
+  const t = reg.data.token;
+  const none = await api('POST', '/tutor/message', { message: 'Ask me about my projects', mode: 'resume' }, t);
+  assert.equal(none.data.source, 'notice');
+  assert.match(none.data.reply, /Resume Analyzer/);
+  assert.equal((await api('GET', '/tutor/status', undefined, t)).data.resume, null);
+
+  const text = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'sample-resume.txt'), 'utf8');
+  const fd = new FormData(); fd.append('resume', new Blob([await makeDocx(text)], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' }), 'Sample.docx');
+  assert.equal((await api('POST', '/resume/upload', fd, t)).status, 201);
+  assert.equal((await api('GET', '/tutor/status', undefined, t)).data.resume.version, 1);
+
+  // no LLM: honest template questions filled from the resume
+  const tpl = await api('POST', '/tutor/message', { message: 'Give me interview questions on my resume', mode: 'resume' }, t);
+  assert.equal(tpl.data.source, 'template');
+  assert.match(tpl.data.reply, /Campus Food Ordering App/);
+  assert.match(tpl.data.reply, /not AI-generated/);
+
+  // fake OpenAI-compatible LLM: returns one grounded and one invented question
+  const calls = [];
+  const srv = http.createServer((req, res) => {
+    let b = ''; req.on('data', (c) => { b += c; });
+    req.on('end', () => {
+      const body = JSON.parse(b); calls.push(body);
+      const content = /Output JSON only/.test(body.messages[0].content)
+        ? JSON.stringify({ questions: [
+          { question: 'How did you design the REST APIs and the MongoDB schema in the Campus Food Ordering App?', category: 'architecture', based_on: 'Campus Food Ordering App', difficulty: 'medium' },
+          { question: 'Explain how you used Kubernetes autoscaling during your Netflix internship.', category: 'internship', based_on: 'Netflix internship', difficulty: 'hard' },
+        ] })
+        : 'Since you used MongoDB in your Campus Food Ordering App, think of one order as one document.';
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  process.env.TUTOR_LLM_BASE_URL = `http://127.0.0.1:${srv.address().port}/v1`;
+  process.env.TUTOR_LLM_MODEL = 'fake-model';
+  try {
+    const gen = await api('POST', '/tutor/message', { sessionId: tpl.data.sessionId, message: 'More questions please', mode: 'resume' }, t);
+    assert.equal(gen.data.source, 'llm');
+    assert.match(gen.data.reply, /Campus Food Ordering App/);
+    assert.match(gen.data.reply, /Based on: Campus Food Ordering App/);
+    assert.doesNotMatch(gen.data.reply, /Kubernetes|Netflix/, 'question about something not in the resume is discarded');
+    const prompt = calls.at(-1).messages.map((m) => m.content).join('\n');
+    assert.match(prompt, /Crop Disease Classifier/);
+    assert.match(prompt, /Internship: Software Development Intern/);
+    assert.doesNotMatch(prompt, /ananya\.rao@example\.com|90000 00000|github\.com/, 'contact details are not sent to the LLM');
+    assert.match(prompt, /Do not repeat[\s\S]*Walk me through your project/, 'questions already asked are passed as ones to avoid');
+
+    // an answer that mentions "question" is a chat turn (feedback), not a request for a new set
+    const ans = await api('POST', '/tutor/message', { sessionId: tpl.data.sessionId, message: 'For the REST API question: I used Express routers and one orders collection.', mode: 'resume' }, t);
+    assert.equal(ans.data.source, 'llm');
+    assert.doesNotMatch(ans.data.reply, /Interview questions from your resume/);
+    assert.match(calls.at(-1).messages[0].content, /Answer outline[\s\S]*placeholder/);
+
+    const ex = await api('POST', '/tutor/message', { message: 'Explain MongoDB documents', mode: 'explain' }, t);
+    assert.equal(ex.data.source, 'llm');
+    assert.equal(ex.data.resumeUsed, true);
+    const sys = calls.at(-1).messages[0].content;
+    assert.match(sys, /Campus Food Ordering App/);
+    assert.doesNotMatch(sys, /example\.com/);
+  } finally {
+    delete process.env.TUTOR_LLM_BASE_URL; delete process.env.TUTOR_LLM_MODEL;
+    srv.close();
+  }
 });

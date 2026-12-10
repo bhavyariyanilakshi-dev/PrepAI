@@ -2,7 +2,7 @@
 
 Branch: `docker-sandbox-postgres` · Database: PostgreSQL `prep_ai` (localhost:5432) · Tests: **33 / 33 passing** (`npm test`) · Frontend build: clean (`npx vite build`).
 
-No LLM was installed, downloaded or configured. Every feature that would use an AI model says so in the UI and falls back to clearly labelled rule-based logic.
+No LLM was installed or downloaded. The AI Tutor uses the free tier of Groq's hosted API (see section 6); every other module stays rule-based and says so in the UI.
 
 ## 1. Fully implemented
 
@@ -32,7 +32,7 @@ No LLM was installed, downloaded or configured. Every feature that would use an 
 
 ## 3. Not implemented (by decision)
 
-- **LLM installation or integration**: excluded by the brief. The UI states where an AI model would be used.
+- **LLM for modules other than the AI Tutor**: excluded by the brief. Only the tutor (including resume questions) uses the hosted LLM; see section 6.
 - **Legacy `.doc` (Word 97-2003)** uploads: rejected with a message asking for DOCX or PDF.
 
 ## 4. Decisions and open items
@@ -51,3 +51,11 @@ No LLM was installed, downloaded or configured. Every feature that would use an 
 | 4 | `resumes.mime_type`, `file_kind`, `storage_key`, `sha256`, `page_count` (nullable; older resumes keep their text, with no stored original) |
 
 Seeding only inserts missing coding problems (by slug) and applies each MCQ bank once (recorded in `settings`), skipping rows that already exist.
+
+## 6. Free-tier LLM for the AI Tutor and resume-personalised questions
+
+- **Provider and model:** Groq, `openai/gpt-oss-120b`, through the tutor's existing `TUTOR_LLM_*` settings in `.env`. The key stays server-side, `.env` is git-ignored, and the key appears in no source file or frontend build. Other modules use the separate, unset `LLM_*` settings, so their behaviour is unchanged.
+- **Free tier (Groq rate-limits page, checked 10 Dec 2026):** this model is on the Free plan at 30 requests/min, 1,000 requests/day, 8,000 tokens/min and 200,000 tokens/day. On a 429 the client now waits for Groq's `retry-after` (up to 15 s). Tutor history sent to the model is clipped to 1,500 characters per message to stay within the per-minute token limit.
+- **Resume questions:** the "My resume questions" mode in the AI Tutor generates 6 questions from the latest resume. They cover project technologies, architecture, challenges and decisions; listed skills; and internships or experience if present. Difficulty follows the level the resume shows. Each question must name the resume item it is based on, and any question whose basis is not in the resume is discarded. Questions the tutor already asked the student are passed as ones to avoid, and near-duplicates are filtered out. Contact details are never sent to the model. Without the LLM, the tutor falls back to clearly labelled template questions.
+- **Tutor with resume context:** every tutor mode receives a compact summary of the resume, so answers can refer to the student's own projects and skills. When the student answers a question in resume mode, the feedback ends with an answer outline that uses [placeholders] for details the student has not given.
+- **Limits:** grounding is enforced on what each question is based on, but the model's wording and feedback are guided by prompts, not guaranteed. The Mock Interview module was deliberately left unchanged, so it still uses its own rule-based and template questions.

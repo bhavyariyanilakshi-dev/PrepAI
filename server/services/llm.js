@@ -49,7 +49,9 @@ export async function chat(messages, { temperature = 0.4, maxTokens = 1200, json
       });
       if (res.status === 429 || res.status >= 500) {
         lastErr = new LlmError(`LLM provider returned ${res.status}`, res.status);
-        await sleep(1000 * 2 ** attempt);
+        // free tiers limit tokens per minute: wait as long as the provider asks (capped), else back off exponentially
+        const after = Number(res.headers.get('retry-after'));
+        await sleep(res.status === 429 && after > 0 ? Math.min(after, 15) * 1000 : 1000 * 2 ** attempt);
         continue;
       }
       if (res.status === 400 && json && attempt === 0) {
