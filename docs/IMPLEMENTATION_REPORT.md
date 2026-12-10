@@ -35,9 +35,9 @@ No LLM was installed, downloaded or configured. Every feature that would use an 
 - **LLM installation or integration**: excluded by the brief. The UI states where an AI model would be used.
 - **Legacy `.doc` (Word 97-2003)** uploads: rejected with a message asking for DOCX or PDF.
 
-## 4. Needs your decision
+## 4. Decisions and open items
 
-- **258 question rows inserted during development (ids 214–471).** While bank 2 was being written, the dev server's file watcher restarted and seeded an intermediate version. That version had 9 questions since replaced and options not yet shuffled, so most keys sit in position B. No assessment, answer or bookmark references these rows. Fixing them changes rows in `prep_ai`, so it was **not** done without your approval. Options: (a) deactivate those rows (`is_active = 0`, the app's own soft delete) and insert the corrected bank 2; or (b) update the rows in place to the corrected content. Until then they work, but their answer positions are predictable.
+- **258 question rows seeded during development (ids 214–471) — fixed, with your approval, by updating in place.** While bank 2 was being written, the dev server's file watcher seeded an intermediate version. That version had 6 repeated question stems and unshuffled options, and 3 questions were skipped as duplicates of bank 1. The fix ran in a single transaction after a dry run. Every row matched the corrected bank. For the 252 unrenamed rows, the option set and the correct answer's text were confirmed unchanged; only the option order and key index moved. 239 rows changed; the other 19 were already correct. The 6 repeated stems were rewritten, and the 3 replacement questions were inserted as new rows (ids 472–474). Nothing referenced these rows, and nothing was deleted. Active totals are now aptitude 154 and technical 320, with keys spread 64 / 65 / 74 / 58 across positions A–D.
 - `npm audit` reports one high-severity advisory in **zod** (< 4.6.6). It predates this work; fixing it means a major-version upgrade of zod across all route schemas.
 - Test accounts created during browser checks (all `@prepai.test`): ids 5, 6 and 7. They can be removed from Admin → Students.
 
